@@ -5,9 +5,14 @@ Providers that lack a key balance endpoint (or expose only placeholder limits li
 unlimited NewAPI/OneAPI keys) are intentionally left unconfigured.
 """
 from concurrent.futures import ThreadPoolExecutor
+import copy
+import hashlib
 import json
+import math
 import os
+from pathlib import Path
 import re
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -15,7 +20,230 @@ import urllib.request
 
 BACKBOARD_BALANCE_URL = os.environ.get('BACKBOARD_BALANCE_URL', 'https://app.backboard.io/api/billing/balance')
 KIRO_HOSTS = frozenset(('q.us-east-1.amazonaws.com', 'q.eu-central-1.amazonaws.com'))
+LOOPBACK_HOSTS = frozenset(('127.0.0.1', 'localhost', '::1'))
 SECRET_RE = re.compile(r'(Bearer\s+[^\s]+|(?:espr|bb|lmr|ksk|rc)_[A-Za-z0-9_-]{8,}|(?:sk|rc)-[A-Za-z0-9_-]{8,}|nvapi-[A-Za-z0-9_-]{8,})')
+
+# Concurrency & resilience tuning
+REMOTE_HOST_CONCURRENCY = 6
+LOOPBACK_HOST_CONCURRENCY = 12
+BRIDGE_REVEAL_CONCURRENCY = 8
+REMOTE_CONNECT_TIMEOUT = 3.5
+REMOTE_READ_TIMEOUT = 6.0
+LOOPBACK_CONNECT_TIMEOUT = 1.5
+LOOPBACK_READ_TIMEOUT = 3.5
+KEY_NEGATIVE_TTL = 45.0
+HOST_CIRCUIT_THRESHOLD = 3
+HOST_CIRCUIT_WINDOW = 15.0
+HOST_CIRCUIT_TTL = 20.0
+QUOTA_CACHE_FILE = 'router-quota-cache.json'
+
+_STATE_LOCK = threading.Lock()
+_HOST_SEMAPHORES = {}
+_BRIDGE_SEM = threading.Semaphore(BRIDGE_REVEAL_CONCURRENCY)
+_KEY_CIRCUIT = {}    # (provider_id, key_id, secret_hash12, url) -> (expires_mono, status, message)
+_HOST_FAILS = {}     # host_key -> [monotonic_ts, ...]
+_HOST_OPEN_UNTIL = {}  # host_key -> expires_mono
+_PROVIDER_QUOTA_CACHE = {}  # (provider_id, bool(include_disabled)) -> (wall_ms, report)
+_ALL_QUOTA_CACHE = {}       # bool(include_disabled) -> (wall_ms, report)
+_KIRO_SYNC_INFLIGHT = set()
+_DISK_CACHE_LOADED = set()
+
+
+def _host_key(url):
+    parts = urllib.parse.urlsplit(str(url or ''))
+    scheme = (parts.scheme or 'http').lower()
+    host = (parts.hostname or '').lower()
+    port = parts.port or (443 if scheme == 'https' else 80)
+    return (scheme, host, port)
+
+
+def _host_semaphore(url):
+    hk = _host_key(url)
+    with _STATE_LOCK:
+        sem = _HOST_SEMAPHORES.get(hk)
+        if sem is None:
+            limit = LOOPBACK_HOST_CONCURRENCY if hk[1] in LOOPBACK_HOSTS else REMOTE_HOST_CONCURRENCY
+            sem = threading.Semaphore(limit)
+            _HOST_SEMAPHORES[hk] = sem
+        return sem
+
+
+def _secret_digest(secret):
+    return hashlib.sha256(str(secret or '').encode('utf-8')).hexdigest()[:12]
+
+
+def _key_circuit_get(provider_id, key_id, secret_hash, url):
+    now = time.monotonic()
+    ck = (provider_id, key_id, secret_hash, url)
+    with _STATE_LOCK:
+        entry = _KEY_CIRCUIT.get(ck)
+        if entry is None:
+            return None
+        expires, status, message = entry
+        if now >= expires:
+            _KEY_CIRCUIT.pop(ck, None)
+            return None
+        return status, message
+
+
+def _key_circuit_set(provider_id, key_id, secret_hash, url, status, message, ttl=KEY_NEGATIVE_TTL):
+    ck = (provider_id, key_id, secret_hash, url)
+    with _STATE_LOCK:
+        _KEY_CIRCUIT[ck] = (time.monotonic() + ttl, status, message)
+        if len(_KEY_CIRCUIT) > 512:
+            _KEY_CIRCUIT.pop(next(iter(_KEY_CIRCUIT)))
+
+
+def _key_circuit_clear(provider_id, key_id, secret_hash, url):
+    ck = (provider_id, key_id, secret_hash, url)
+    with _STATE_LOCK:
+        _KEY_CIRCUIT.pop(ck, None)
+
+
+def _host_circuit_check(url):
+    hk = _host_key(url)
+    now = time.monotonic()
+    with _STATE_LOCK:
+        until = _HOST_OPEN_UNTIL.get(hk)
+        if until is not None:
+            if now < until:
+                return True
+            _HOST_OPEN_UNTIL.pop(hk, None)
+            _HOST_FAILS.pop(hk, None)
+    return False
+
+
+def _host_circuit_record_failure(url):
+    hk = _host_key(url)
+    now = time.monotonic()
+    with _STATE_LOCK:
+        stamps = [t for t in _HOST_FAILS.get(hk, ()) if now - t <= HOST_CIRCUIT_WINDOW]
+        stamps.append(now)
+        _HOST_FAILS[hk] = stamps
+        if len(stamps) >= HOST_CIRCUIT_THRESHOLD:
+            _HOST_OPEN_UNTIL[hk] = now + HOST_CIRCUIT_TTL
+
+
+def _host_circuit_record_success(url):
+    hk = _host_key(url)
+    with _STATE_LOCK:
+        _HOST_FAILS.pop(hk, None)
+        _HOST_OPEN_UNTIL.pop(hk, None)
+
+
+def _scrub_obj(obj):
+    if isinstance(obj, str):
+        return scrub_secrets(obj)
+    if isinstance(obj, list):
+        return [_scrub_obj(x) for x in obj]
+    if isinstance(obj, dict):
+        return {k: _scrub_obj(v) for k, v in obj.items()}
+    return obj
+
+
+def _load_disk_cache(state_dir):
+    if not state_dir:
+        return
+    path = Path(state_dir) / QUOTA_CACHE_FILE
+    key = str(path)
+    with _STATE_LOCK:
+        if key in _DISK_CACHE_LOADED:
+            return
+        _DISK_CACHE_LOADED.add(key)
+    try:
+        if not path.is_file() or path.stat().st_size > 4 * 1024 * 1024:
+            return
+        data = json.loads(path.read_text(encoding='utf-8'))
+        if not isinstance(data, dict) or data.get('version') != 1:
+            return
+        with _STATE_LOCK:
+            for flag_str, rep in (data.get('all') or {}).items():
+                if isinstance(rep, dict) and 'totals' in rep:
+                    flag = flag_str == '1'
+                    _ALL_QUOTA_CACHE.setdefault(flag, (int(rep.get('checkedAt') or 0), rep))
+            for pk, rep in (data.get('providers') or {}).items():
+                if isinstance(rep, dict) and ':' in pk:
+                    pid_str, flag_str = pk.rsplit(':', 1)
+                    try:
+                        pid = int(pid_str)
+                    except ValueError:
+                        pid = pid_str
+                    _PROVIDER_QUOTA_CACHE.setdefault((pid, flag_str == '1'), (int(rep.get('checkedAt') or 0), rep))
+    except (OSError, ValueError, TypeError):
+        pass
+
+
+def _save_disk_cache(state_dir):
+    if not state_dir:
+        return
+    path = Path(state_dir) / QUOTA_CACHE_FILE
+    with _STATE_LOCK:
+        all_map = {('1' if k else '0'): _scrub_obj(v[1]) for k, v in _ALL_QUOTA_CACHE.items()}
+        prov_map = {f'{k[0]}:{"1" if k[1] else "0"}': _scrub_obj(v[1]) for k, v in _PROVIDER_QUOTA_CACHE.items()}
+    payload = {'version': 1, 'all': all_map, 'providers': prov_map}
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        tmp = path.with_suffix('.tmp')
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, 'w', encoding='utf-8') as f:
+            os.fchmod(f.fileno(), 0o600)
+            json.dump(payload, f, ensure_ascii=False)
+        os.replace(tmp, path)
+    except OSError:
+        pass
+
+
+def get_cached_all_quotas(include_disabled=False, state_dir=None):
+    _load_disk_cache(state_dir)
+    flag = bool(include_disabled)
+    with _STATE_LOCK:
+        entry = _ALL_QUOTA_CACHE.get(flag)
+    if entry is None:
+        return None
+    rep = copy.deepcopy(entry[1])
+    rep['fromCache'] = True
+    return rep
+
+
+def get_cached_provider_quotas(provider_id, include_disabled=True, state_dir=None):
+    _load_disk_cache(state_dir)
+    flag = bool(include_disabled)
+    with _STATE_LOCK:
+        entry = _PROVIDER_QUOTA_CACHE.get((provider_id, flag))
+        if entry is None and not flag:
+            entry = _PROVIDER_QUOTA_CACHE.get((provider_id, True))
+    if entry is None:
+        return None
+    rep = copy.deepcopy(entry[1])
+    rep['fromCache'] = True
+    return rep
+
+
+def invalidate_quota_cache(provider_id=None, state_dir=None):
+    with _STATE_LOCK:
+        _ALL_QUOTA_CACHE.clear()
+        if provider_id is None:
+            _PROVIDER_QUOTA_CACHE.clear()
+            _KEY_CIRCUIT.clear()
+            _HOST_FAILS.clear()
+            _HOST_OPEN_UNTIL.clear()
+        else:
+            for k in [k for k in _PROVIDER_QUOTA_CACHE if k[0] == provider_id]:
+                _PROVIDER_QUOTA_CACHE.pop(k, None)
+            for k in [k for k in _KEY_CIRCUIT if k[0] == provider_id]:
+                _KEY_CIRCUIT.pop(k, None)
+    if state_dir:
+        _save_disk_cache(state_dir)
+
+
+def clear_quota_caches():
+    with _STATE_LOCK:
+        _KEY_CIRCUIT.clear()
+        _HOST_FAILS.clear()
+        _HOST_OPEN_UNTIL.clear()
+        _PROVIDER_QUOTA_CACHE.clear()
+        _ALL_QUOTA_CACHE.clear()
+        _DISK_CACHE_LOADED.clear()
 
 
 def scrub_secrets(text):
@@ -55,6 +283,12 @@ def quota_profile(provider):
     is_backboard_shim = parts.scheme == 'http' and host in ('127.0.0.1', 'localhost') and name == 'backboard' and path in ('/v1', '') and not has_extra
     if is_backboard_cloud or is_backboard_shim:
         return {'id': 'backboard', 'kind': 'balance', 'unit': 'USD', 'label': 'Backboard 可用余额'}
+
+    if parts.scheme == 'https' and host == 'sharellm.cc' and path in ('/v1', '') and not parts.port and not has_extra:
+        return {'id': 'sharellm', 'kind': 'balance', 'unit': 'USD', 'label': 'ShareLLM 令牌额度'}
+
+    if parts.scheme == 'https' and host == 'api.xingchiapi.com' and path in ('/v1', '') and not parts.port and not has_extra:
+        return {'id': 'xingchi', 'kind': 'balance', 'unit': 'USD', 'label': '星驰API 钱包余额'}
 
     return None
 
@@ -108,11 +342,24 @@ def _read_http_error(err):
     return scrub_secrets(getattr(err, 'reason', '') or '')[:160]
 
 
-def _get_json(http, url, headers, timeout=12):
+def _get_json(http, url, headers, timeout=None, connect_timeout=None):
+    hk = _host_key(url)
+    is_loopback = hk[1] in LOOPBACK_HOSTS
+    if timeout is None:
+        timeout = LOOPBACK_READ_TIMEOUT if is_loopback else REMOTE_READ_TIMEOUT
+    if connect_timeout is None:
+        connect_timeout = LOOPBACK_CONNECT_TIMEOUT if is_loopback else REMOTE_CONNECT_TIMEOUT
     req = urllib.request.Request(url, headers=headers, method='GET')
-    with http.open(req, timeout=timeout) as resp:
-        raw = resp.read(2 * 1024 * 1024)
-        status = getattr(resp, 'status', 200)
+    from console_router import PooledHttpClient
+    sem = _host_semaphore(url)
+    with sem:
+        if isinstance(http, PooledHttpClient):
+            resp_ctx = http.open(req, timeout=timeout, connect_timeout=connect_timeout)
+        else:
+            resp_ctx = http.open(req, timeout=timeout)
+        with resp_ctx as resp:
+            raw = resp.read(2 * 1024 * 1024)
+            status = getattr(resp, 'status', 200)
     if status != 200:
         raise RuntimeError(f'HTTP {status}')
     data = json.loads(raw.decode('utf-8'))
@@ -242,7 +489,7 @@ def _parse_kiro(data, base_quota_only=False):
     }
 
 
-def _fetch_one_key(http, provider, profile, secret, balance_urls=None):
+def _build_key_request(provider, profile, secret, balance_urls=None):
     pid = profile['id']
     base = str(provider.get('baseUrl') or '').strip().rstrip('/')
     override_url = (balance_urls or {}).get(pid)
@@ -262,8 +509,12 @@ def _fetch_one_key(http, provider, profile, secret, balance_urls=None):
         parser = lambda data: _parse_kiro(data, base_quota_only=base_quota_only)
     else:
         raise ValueError('该供应商暂不支持查询密钥额度')
+    return url, headers, parser
 
-    data = _get_json(http, url, headers)
+
+def _fetch_one_key(http, provider, profile, secret, balance_urls=None, timeout=None, connect_timeout=None):
+    url, headers, parser = _build_key_request(provider, profile, secret, balance_urls=balance_urls)
+    data = _get_json(http, url, headers, timeout=timeout, connect_timeout=connect_timeout)
     return parser(data)
 
 
@@ -281,8 +532,8 @@ def _format_http_error(err):
     return code, (f'{msg} · {detail}' if detail and code not in (401, 403) else msg)
 
 
-def _probe_key_task(http, provider, profile, key_row, secret, balance_urls):
-    base_row = {
+def _empty_key_row(key_row, profile, message='', latency_ms=None):
+    return {
         'id': key_row['id'],
         'label': str(key_row.get('label') or ''),
         'enabled': bool(key_row.get('enabled')),
@@ -302,22 +553,55 @@ def _probe_key_task(http, provider, profile, key_row, secret, balance_urls):
         'pauseReason': key_row.get('pauseReason'),
         'accountId': None,
         'duplicateAccount': False,
-        'latencyMs': None,
-        'message': '',
+        'latencyMs': latency_ms,
+        'message': message,
     }
+
+
+def _probe_key_task(http, provider, profile, key_row, secret, balance_urls, force=False, use_circuit=True):
+    base_row = _empty_key_row(key_row, profile)
     started = time.monotonic()
+    url, headers, parser = _build_key_request(provider, profile, secret, balance_urls=balance_urls)
+    provider_id = provider.get('id')
+    sec_hash = _secret_digest(secret)
+    if use_circuit and not force:
+        cached_neg = _key_circuit_get(provider_id, key_row['id'], sec_hash, url)
+        if cached_neg is not None:
+            base_row['status'], base_row['message'] = cached_neg
+            base_row['latencyMs'] = 0
+            base_row['cached'] = True
+            base_row['circuitOpen'] = True
+            return base_row
+        if _host_circuit_check(url):
+            base_row['message'] = '上游短时熔断（刚连续超时，点强制刷新可重试）'
+            base_row['latencyMs'] = 0
+            base_row['cached'] = True
+            base_row['circuitOpen'] = True
+            return base_row
     try:
-        parsed = _fetch_one_key(http, provider, profile, secret, balance_urls=balance_urls)
+        data = _get_json(http, url, headers)
+        parsed = parser(data)
         base_row.update(parsed)
         base_row['status'] = 200
+        if use_circuit:
+            _host_circuit_record_success(url)
+            _key_circuit_clear(provider_id, key_row['id'], sec_hash, url)
     except urllib.error.HTTPError as err:
         code, msg = _format_http_error(err)
         base_row['status'] = code
         base_row['message'] = msg
+        if use_circuit:
+            _host_circuit_record_success(url)
+            if code in (401, 403):
+                _key_circuit_set(provider_id, key_row['id'], sec_hash, url, code, msg)
     except ValueError as err:
         base_row['message'] = scrub_secrets(str(err))
     except (OSError, urllib.error.URLError, RuntimeError, json.JSONDecodeError) as err:
-        base_row['message'] = '查询上游失败或超时：' + scrub_secrets(type(err).__name__)
+        msg = '查询上游失败或超时：' + scrub_secrets(type(err).__name__)
+        base_row['message'] = msg
+        if use_circuit:
+            _host_circuit_record_failure(url)
+            _key_circuit_set(provider_id, key_row['id'], sec_hash, url, None, msg)
     base_row['latencyMs'] = round((time.monotonic() - started) * 1000)
     return base_row
 
@@ -381,8 +665,223 @@ def _aggregate_provider_quotas(provider, profile, all_keys, results):
     }
 
 
-def query_provider_quotas(router, provider_id, include_disabled=True, balance_urls=None, provider=None, max_workers=8):
-    """Query remaining quota/balance for one supported provider's keys."""
+def _fetch_shim_pool(http, provider, profile, balance_urls=None, default_name='Pool'):
+    base = str(provider.get('baseUrl') or '').strip().rstrip('/')
+    parts = urllib.parse.urlsplit(base)
+    override_url = (balance_urls or {}).get(profile['id'])
+    url = override_url or f'{parts.scheme}://{parts.netloc}/pool'
+    started = time.monotonic()
+    try:
+        data = _get_json(http, url, {'Accept': 'application/json'}, timeout=LOOPBACK_READ_TIMEOUT, connect_timeout=LOOPBACK_CONNECT_TIMEOUT)
+        raw_accounts = data.get('accounts')
+        if not isinstance(raw_accounts, list):
+            raise ValueError('号池返回缺少账号列表')
+        return raw_accounts, round((time.monotonic() - started) * 1000), None
+    except urllib.error.HTTPError as err:
+        code, msg = _format_http_error(err)
+        err_row = {
+            'id': 1, 'label': provider.get('name') or default_name, 'enabled': True, 'priority': 1,
+            'quotaKind': profile['kind'], 'unit': profile['unit'], 'ok': False, 'status': code,
+            'remaining': None, 'limit': None, 'used': None, 'extraFree': 0.0, 'extraBonusCredits': 0.0,
+            'paused': False, 'pauseReason': None, 'accountId': None, 'duplicateAccount': False,
+            'latencyMs': round((time.monotonic() - started) * 1000), 'message': msg,
+        }
+        return None, 0, _aggregate_provider_quotas(provider, profile, [err_row], [err_row])
+    except (OSError, ValueError, urllib.error.URLError, RuntimeError, json.JSONDecodeError) as err:
+        msg = scrub_secrets(str(err)) if isinstance(err, ValueError) else ('查询号池失败或超时：' + scrub_secrets(type(err).__name__))
+        err_row = {
+            'id': 1, 'label': provider.get('name') or default_name, 'enabled': True, 'priority': 1,
+            'quotaKind': profile['kind'], 'unit': profile['unit'], 'ok': False, 'status': None,
+            'remaining': None, 'limit': None, 'used': None, 'extraFree': 0.0, 'extraBonusCredits': 0.0,
+            'paused': False, 'pauseReason': None, 'accountId': None, 'duplicateAccount': False,
+            'latencyMs': round((time.monotonic() - started) * 1000), 'message': msg,
+        }
+        return None, 0, _aggregate_provider_quotas(provider, profile, [err_row], [err_row])
+
+
+def _query_quick_shim_pool(http, provider, profile, balance_urls=None):
+    raw_accounts, latency, err_report = _fetch_shim_pool(
+        http, provider, profile, balance_urls=balance_urls, default_name='AWS Quick',
+    )
+    if err_report is not None:
+        return err_report
+
+    rows = []
+    for idx, acct in enumerate(raw_accounts, start=1):
+        if not isinstance(acct, dict):
+            continue
+        healthy = bool(acct.get('healthy'))
+        usage = acct.get('usage') if isinstance(acct.get('usage'), dict) else {}
+        monthly = usage.get('monthly') or usage.get('overage_monthly')
+        monthly = monthly if isinstance(monthly, dict) else {}
+        stats = acct.get('stats') if isinstance(acct.get('stats'), dict) else {}
+        pct = monthly.get('percent')
+        cost = _as_float(stats.get('cost_usd'))
+        if healthy:
+            detail = '可用'
+            if pct is not None:
+                detail += f' · 月度已用 {round(float(pct))}%'
+            elif cost > 0:
+                detail += f' · 本机累计 ~${cost:.2f}'
+            if acct.get('active'):
+                detail += '（使用中）'
+        else:
+            reason = str(acct.get('cooldown_reason') or '不可用').strip()
+            detail = f'冷却中（{reason}）'
+        pid = acct.get('id')
+        rows.append({
+            'id': idx,
+            'label': str(acct.get('email') or acct.get('display_name') or pid or f'账号 {idx}'),
+            'enabled': True,
+            'priority': idx,
+            'quotaKind': profile['kind'],
+            'unit': profile['unit'],
+            'ok': True,
+            'status': 200,
+            'remaining': 1.0 if healthy else 0.0,
+            'limit': 1.0,
+            'used': 0.0 if healthy else 1.0,
+            'extraFree': 0.0,
+            'extraBonusCredits': 0.0,
+            'paused': not healthy,
+            'pauseReason': acct.get('cooldown_reason') if not healthy else None,
+            'accountId': f'quick:{pid}' if pid else None,
+            'duplicateAccount': False,
+            'latencyMs': latency,
+            'message': detail,
+        })
+    return _aggregate_provider_quotas(provider, profile, rows, rows)
+
+
+def _format_reset_countdown(resets_at, weekly=False, now=None):
+    """Format reset countdown: 5h window in hours/minutes, 7d window in days switching to h/m <= 1 day."""
+    if not isinstance(resets_at, (int, float)) or isinstance(resets_at, bool):
+        return ''
+    cur = time.time() if now is None else float(now)
+    sec = int(float(resets_at) - cur)
+    if sec <= 0:
+        return '即将重置'
+    if weekly and sec > 86400:
+        return f'{math.ceil(sec / 86400)}天后'
+    mins = max(1, math.ceil(sec / 60))
+    if mins >= 60:
+        hours, rem_mins = divmod(mins, 60)
+        return f'{hours}小时{rem_mins}分钟后' if rem_mins else f'{hours}小时后'
+    return f'{mins}分钟后'
+
+
+def _query_chatgpt_shim_pool(http, provider, profile, balance_urls=None):
+    try:
+        from console_chatgpt_shim import _compute_pool_summary, _is_account_usable
+    except ImportError:
+        return {'providerId': provider.get('id'), 'providerName': provider.get('name'), 'profile': profile['id'], 'unit': profile['unit'], 'label': profile['label'], 'enabledTotal': 0, 'allAliveTotal': 0, 'usableCount': 0, 'enabledChecked': 0, 'checkedKeys': 0, 'keys': [], 'error': 'Local pool shim is not installed.'}
+
+    raw_accounts, latency, err_report = _fetch_shim_pool(
+        http, provider, profile, balance_urls=balance_urls, default_name='ChatGPT 号池',
+    )
+    if err_report is not None:
+        return err_report
+
+    rows = []
+    for idx, acct in enumerate(raw_accounts, start=1):
+        if not isinstance(acct, dict):
+            continue
+        usable = _is_account_usable(acct)
+        usage = acct.get('usage') if isinstance(acct.get('usage'), dict) else {}
+        pri = usage.get('primary') if isinstance(usage.get('primary'), dict) else {}
+        sec = usage.get('secondary') if isinstance(usage.get('secondary'), dict) else {}
+        rc = usage.get('reset_credits') if isinstance(usage.get('reset_credits'), dict) else {}
+        if usable:
+            parts = ['可用']
+            pause_reason = None
+        elif acct.get('needs_reauth'):
+            parts = ['需重新登录']
+            pause_reason = 'needs_reauth'
+        elif (acct.get('cooldown_sec') or 0) > 0:
+            reason = str(acct.get('cooldown_reason') or '不可用').strip()
+            parts = [f'冷却中（{reason}）']
+            pause_reason = reason
+        else:
+            parts = ['当前周期额度已满']
+            pause_reason = 'limit_reached'
+        if pri.get('used_percent') is not None:
+            p_rem = _format_reset_countdown(pri.get('resets_at'), weekly=False)
+            p_txt = f"5h 已用 {round(float(pri['used_percent']))}%"
+            parts.append(f'{p_txt}（{p_rem}重置）' if p_rem else p_txt)
+        if sec.get('used_percent') is not None:
+            s_rem = _format_reset_countdown(sec.get('resets_at'), weekly=True)
+            s_txt = f"7d 已用 {round(float(sec['used_percent']))}%"
+            parts.append(f'{s_txt}（{s_rem}重置）' if s_rem else s_txt)
+        rc_count = rc.get('available_count') or 0
+        if isinstance(rc_count, int) and rc_count > 0:
+            parts.append(f'Reset券 {rc_count}张')
+        detail = ' · '.join(parts)
+        if acct.get('active'):
+            detail += '（使用中）'
+        pid = acct.get('id')
+        rows.append({
+            'id': idx,
+            'label': str(acct.get('email') or acct.get('display_name') or pid or f'账号 {idx}'),
+            'enabled': True,
+            'priority': idx,
+            'quotaKind': profile['kind'],
+            'unit': profile['unit'],
+            'ok': True,
+            'status': 200,
+            'remaining': 1.0 if usable else 0.0,
+            'limit': 1.0,
+            'used': 0.0 if usable else 1.0,
+            'extraFree': 0.0,
+            'extraBonusCredits': 0.0,
+            'paused': not usable,
+            'pauseReason': pause_reason,
+            'accountId': f'chatgpt:{pid}' if pid else None,
+            'duplicateAccount': False,
+            'latencyMs': latency,
+            'message': detail,
+        })
+    report = _aggregate_provider_quotas(provider, profile, rows, rows)
+    pool_sum = _compute_pool_summary(raw_accounts)
+    if pool_sum.get('total_accounts'):
+        def _fmt_p(v):
+            if v is None:
+                return '--'
+            return f'{v:.1f}%' if 0 < v < 1 else f'{round(v)}%'
+        if pool_sum.get('exhausted_5h'):
+            r5 = _format_reset_countdown(pool_sum.get('next_5h_reset_at'), weekly=False)
+            p5 = f'5h 已耗尽（最快{r5}恢复）' if r5 else '5h 已耗尽'
+        else:
+            p5 = f"可用 5h {_fmt_p(pool_sum.get('available_5h_percent'))}"
+        note_parts = [p5]
+        if pool_sum.get('exhausted_7d'):
+            r7 = _format_reset_countdown(pool_sum.get('next_7d_reset_at'), weekly=True)
+            note_parts.append(f'周已耗尽（最快{r7}恢复）' if r7 else '周已耗尽')
+        elif pool_sum.get('available_7d_percent') is not None:
+            note_parts.append(f"周 {_fmt_p(pool_sum.get('available_7d_percent'))}")
+        report['summaryNote'] = ' · '.join(note_parts)
+    return report
+
+
+def _trigger_kiro_sync_bg(router, provider_id, include_disabled):
+    with _STATE_LOCK:
+        if provider_id in _KIRO_SYNC_INFLIGHT:
+            return
+        _KIRO_SYNC_INFLIGHT.add(provider_id)
+
+    def _run():
+        try:
+            router.call('check_kiro_quotas', {'providerId': provider_id, 'includeDisabled': bool(include_disabled)})
+        except Exception:
+            pass
+        finally:
+            with _STATE_LOCK:
+                _KIRO_SYNC_INFLIGHT.discard(provider_id)
+
+    threading.Thread(target=_run, name=f'kiro-sync-{provider_id}', daemon=True).start()
+
+
+def query_provider_quotas(router, provider_id, include_disabled=True, balance_urls=None, provider=None, max_workers=8, force=False, use_circuit=True):
+    """Query remaining quota/balance for one supported provider's keys concurrently."""
     if provider is None:
         provider = next((p for p in router.call('snapshot')['providers'] if p.get('id') == provider_id), None)
     if not provider:
@@ -391,71 +890,84 @@ def query_provider_quotas(router, provider_id, include_disabled=True, balance_ur
     if not profile:
         raise ValueError('该供应商暂不支持查询密钥额度。')
 
-    if profile['id'] == 'kiro' and not balance_urls:
-        try:
-            router.call('check_kiro_quotas', {'providerId': provider_id, 'includeDisabled': bool(include_disabled)})
-        except ValueError:
-            pass
+    state_dir = getattr(router, 'state_dir', None)
+    if profile['id'] == 'quick_shim':
+        report = _query_quick_shim_pool(router.http, provider, profile, balance_urls=balance_urls)
+        if not balance_urls:
+            with _STATE_LOCK:
+                _PROVIDER_QUOTA_CACHE[(provider_id, bool(include_disabled))] = (report['checkedAt'], copy.deepcopy(report))
+            _save_disk_cache(state_dir)
+        return report
+    if profile['id'] == 'chatgpt_shim':
+        report = _query_chatgpt_shim_pool(router.http, provider, profile, balance_urls=balance_urls)
+        if not balance_urls:
+            with _STATE_LOCK:
+                _PROVIDER_QUOTA_CACHE[(provider_id, bool(include_disabled))] = (report['checkedAt'], copy.deepcopy(report))
+            _save_disk_cache(state_dir)
+        return report
 
     all_keys = router.call('list_provider_keys', {'providerId': provider_id})
     target_keys = all_keys if include_disabled else [k for k in all_keys if k.get('enabled')]
 
-    # Read secrets sequentially via the loopback bridge before concurrent upstream HTTP.
-    pending = []
-    prefilled = {}
-    for key_row in target_keys:
-        kid = key_row['id']
+    def reveal_and_probe(key_row):
         if key_row.get('hasSecret') is False:
-            prefilled[kid] = {
-                'id': kid, 'label': str(key_row.get('label') or ''), 'enabled': bool(key_row.get('enabled')),
-                'priority': key_row.get('priority'), 'quotaKind': profile['kind'], 'unit': profile['unit'],
-                'ok': False, 'status': None, 'remaining': None, 'limit': None, 'used': None,
-                'extraFree': 0.0, 'accountId': None, 'duplicateAccount': False, 'latencyMs': 0, 'message': '待补密钥',
-            }
-            continue
+            return _empty_key_row(key_row, profile, message='待补密钥', latency_ms=0)
         try:
-            secret = router.call('reveal_provider_key', {'id': kid})
+            with _BRIDGE_SEM:
+                secret = router.call('reveal_provider_key', {'id': key_row['id']})
         except ValueError as err:
-            prefilled[kid] = {
-                'id': kid, 'label': str(key_row.get('label') or ''), 'enabled': bool(key_row.get('enabled')),
-                'priority': key_row.get('priority'), 'quotaKind': profile['kind'], 'unit': profile['unit'],
-                'ok': False, 'status': None, 'remaining': None, 'limit': None, 'used': None,
-                'extraFree': 0.0, 'accountId': None, 'duplicateAccount': False, 'latencyMs': 0,
-                'message': scrub_secrets(str(err)),
-            }
-            continue
+            return _empty_key_row(key_row, profile, message=scrub_secrets(str(err)), latency_ms=0)
         if not str(secret or '').strip():
-            prefilled[kid] = {
-                'id': kid, 'label': str(key_row.get('label') or ''), 'enabled': bool(key_row.get('enabled')),
-                'priority': key_row.get('priority'), 'quotaKind': profile['kind'], 'unit': profile['unit'],
-                'ok': False, 'status': None, 'remaining': None, 'limit': None, 'used': None,
-                'extraFree': 0.0, 'accountId': None, 'duplicateAccount': False, 'latencyMs': 0, 'message': '密钥为空',
-            }
-            continue
-        pending.append((key_row, secret))
+            return _empty_key_row(key_row, profile, message='密钥为空', latency_ms=0)
+        return _probe_key_task(
+            router.http, provider, profile, key_row, secret, balance_urls,
+            force=bool(force), use_circuit=bool(use_circuit),
+        )
 
     probed = {}
-    if len(pending) == 1 or max_workers <= 1:
-        for key_row, secret in pending:
-            probed[key_row['id']] = _probe_key_task(router.http, provider, profile, key_row, secret, balance_urls)
-    elif pending:
-        workers = min(max(1, int(max_workers)), len(pending))
+    if len(target_keys) == 1 or max_workers <= 1:
+        for key_row in target_keys:
+            probed[key_row['id']] = reveal_and_probe(key_row)
+    elif target_keys:
+        workers = min(max(1, int(max_workers)), len(target_keys))
         with ThreadPoolExecutor(max_workers=workers) as pool:
-            futures = [
-                (kr['id'], pool.submit(_probe_key_task, router.http, provider, profile, kr, sec, balance_urls))
-                for kr, sec in pending
-            ]
+            futures = [(kr['id'], pool.submit(reveal_and_probe, kr)) for kr in target_keys]
             for kid, fut in futures:
                 probed[kid] = fut.result()
 
-    ordered_results = [prefilled[k['id']] if k['id'] in prefilled else probed[k['id']] for k in target_keys]
-    return _aggregate_provider_quotas(provider, profile, all_keys, ordered_results)
+    ordered_results = [probed[k['id']] for k in target_keys]
+    if profile['id'] == 'kiro' and not balance_urls:
+        base_quota_only = bool(provider.get('baseQuotaOnly'))
+        key_by_id = {k['id']: k for k in target_keys}
+        needs_sync = False
+        for row in ordered_results:
+            orig = key_by_id.get(row['id']) or {}
+            if row.get('ok'):
+                if bool(row.get('paused')) != bool(orig.get('paused')):
+                    needs_sync = True
+                    break
+                total_rem = (row.get('baseRemaining') or 0.0) + (row.get('bonusRemaining') or 0.0)
+                if orig.get('enabled') and not base_quota_only and total_rem <= 0.0:
+                    needs_sync = True
+                    break
+            elif row.get('status') in (401, 403) and orig.get('enabled'):
+                needs_sync = True
+                break
+        if needs_sync:
+            _trigger_kiro_sync_bg(router, provider_id, include_disabled)
+
+    report = _aggregate_provider_quotas(provider, profile, all_keys, ordered_results)
+    if not balance_urls:
+        with _STATE_LOCK:
+            _PROVIDER_QUOTA_CACHE[(provider_id, bool(include_disabled))] = (report['checkedAt'], copy.deepcopy(report))
+        _save_disk_cache(state_dir)
+    return report
 
 
-def query_all_quotas(router, include_disabled=False, balance_urls=None, max_workers=8):
-    """Query all configured quota-capable providers and compute aggregate totals."""
+def query_all_quotas(router, include_disabled=False, balance_urls=None, max_workers=8, force=False, use_circuit=True):
+    """Query all configured quota-capable providers concurrently and compute aggregate totals."""
     providers = router.call('snapshot').get('providers') or []
-    supported_reports = []
+    supported_providers = []
     unsupported = []
 
     for provider in providers:
@@ -463,23 +975,49 @@ def query_all_quotas(router, include_disabled=False, balance_urls=None, max_work
         if not prof:
             unsupported.append({'id': provider.get('id'), 'name': provider.get('name')})
             continue
-        report = query_provider_quotas(
-            router,
-            provider.get('id'),
-            include_disabled=include_disabled,
-            balance_urls=balance_urls,
-            provider=provider,
-            max_workers=max_workers,
-        )
-        supported_reports.append(report)
+        supported_providers.append(provider)
+
+    if len(supported_providers) <= 1 or max_workers <= 1:
+        supported_reports = [
+            query_provider_quotas(
+                router,
+                provider.get('id'),
+                include_disabled=include_disabled,
+                balance_urls=balance_urls,
+                provider=provider,
+                max_workers=max_workers,
+                force=force,
+                use_circuit=use_circuit,
+            )
+            for provider in supported_providers
+        ]
+    else:
+        prov_workers = min(len(supported_providers), max(2, int(max_workers)))
+        with ThreadPoolExecutor(max_workers=prov_workers) as pool:
+            futures = [
+                pool.submit(
+                    query_provider_quotas,
+                    router,
+                    provider.get('id'),
+                    include_disabled=include_disabled,
+                    balance_urls=balance_urls,
+                    provider=provider,
+                    max_workers=max_workers,
+                    force=force,
+                    use_circuit=use_circuit,
+                )
+                for provider in supported_providers
+            ]
+            supported_reports = [fut.result() for fut in futures]
 
     usd_balance = sum(r['enabledTotal'] for r in supported_reports if r['unit'] == 'USD' and r['quotaKind'] == 'balance')
     usd_daily = sum(r['enabledTotal'] for r in supported_reports if r['unit'] == 'USD' and r['quotaKind'] == 'daily')
     kiro_credits = sum(r['enabledTotal'] for r in supported_reports if r['quotaKind'] == 'credits')
+    quick_accounts = sum(r['usableCount'] for r in supported_reports if r['quotaKind'] == 'pool')
     extra_free = sum(r['extraFreeTotal'] for r in supported_reports if r['unit'] == 'USD')
     extra_bonus_credits = sum(r.get('extraBonusCredits', 0.0) for r in supported_reports if r['quotaKind'] == 'credits')
 
-    return {
+    result = {
         'checkedAt': int(time.time() * 1000),
         'includeDisabled': bool(include_disabled),
         'providers': supported_reports,
@@ -489,6 +1027,7 @@ def query_all_quotas(router, include_disabled=False, balance_urls=None, max_work
             'usdBalance': round(usd_balance, 6),
             'usdDaily': round(usd_daily, 6),
             'kiroCredits': round(kiro_credits, 6),
+            'quickAccounts': quick_accounts,
             'extraFreeUsd': round(extra_free, 6),
             'extraBonusCredits': round(extra_bonus_credits, 6),
             'supportedProviders': len(supported_reports),
@@ -497,3 +1036,8 @@ def query_all_quotas(router, include_disabled=False, balance_urls=None, max_work
             'usableKeys': sum(r['usableCount'] for r in supported_reports),
         },
     }
+    if not balance_urls:
+        with _STATE_LOCK:
+            _ALL_QUOTA_CACHE[bool(include_disabled)] = (result['checkedAt'], copy.deepcopy(result))
+        _save_disk_cache(getattr(router, 'state_dir', None))
+    return result

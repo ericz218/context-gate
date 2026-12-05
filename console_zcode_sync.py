@@ -19,6 +19,28 @@ AUTO_SYNC_COMMANDS = frozenset(('set_bedrock_model_enabled', 'upsert_model', 'de
 BACKUP_KEEP = 10
 
 
+def classify_platform(model_id):
+    """Map a router model ID to its origin platform ZCode provider ID."""
+    mid = (model_id or '').strip().lower()
+    tail = mid.split('/', 1)[1] if '/' in mid else mid
+    leaf = mid.rsplit('/', 1)[-1]
+    if mid.startswith(('kiro/', 'quick/')) or 'claude' in tail or tail.startswith('anthropic/') or leaf.startswith('fable'):
+        return 'lmr-claude'
+    if (leaf in ('o1', 'o3', 'o4')
+            or leaf.startswith(('gpt-', 'gpt3', 'gpt4', 'gpt5', 'gpt6', 'chatgpt', 'o1-', 'o3-', 'o4-'))
+            or tail.startswith('openai/')):
+        return 'lmr-chatgpt'
+    if leaf.startswith(('gemini', 'gemma')) or tail.startswith('google/'):
+        return 'lmr-gemini'
+    if leaf.startswith('mercury') or tail.startswith('inception/'):
+        return 'lmr-mercury'
+    if leaf.startswith('grok') or tail.startswith(('xai/', 'x-ai/')):
+        return 'lmr-grok'
+    if leaf.startswith('muse'):
+        return 'lmr-metamuse'
+    return PROVIDER_ID
+
+
 def safe_path(path):
     p = Path(path)
     return not any(parent.is_symlink() for parent in (p, *p.parents))

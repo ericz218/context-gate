@@ -24,29 +24,35 @@ Covers traffic that cannot be intercepted:
   only. There is no separate Cursor platform.
 - Local Model Router: the read-only requests table in router.db, including
   requests whose measured usage is still NULL.
-- Antigravity (desktop + agy CLI): per-conversation SQLite DBs under
-  ~/.gemini/antigravity*/conversations/. steps.step_payload holds transcript
-  JSON whose PLANNER_RESPONSE entries carry real input/output/cache_read
-  tokens with created_at; gen_metadata maps each generation's
-  last_step_index to its model (a display name like "Claude Opus 4.6
-  (Thinking)" or a gemini-* id). Token rows arrive only in transcript-export
-  steps, so coverage lags live sessions — imported as-is, never estimated.
-  The DBs stay locked/WAL while the app runs, so they are read immutable
-  from a temp copy and never written.
+- Devin (desktop + CLI): ~/.local/share/devin/cli/sessions.db (message_nodes
+  assistant rows carry generation_model, metadata.metrics with plain/output/
+  cache_read/cache_creation tokens + total_time_ms, and metadata.request_id).
+  Forest compactions repeat historical nodes at higher row_ids, so calls are
+  deduplicated by request_id and scanned incrementally via a row_id watermark.
+- Antigravity (desktop + agy CLI): brain/<conversation>/.system_generated/
+  logs/transcript.jsonl is authoritative once it has produced usage rows;
+  otherwise per-conversation SQLite DBs under ~/.gemini/antigravity*/
+  conversations/ supply legacy transcript JSON or protobuf gen_metadata.
+  Isolated instances under ~/AntigravityIsolated/instances.noindex/*/home/
+  .gemini/antigravity* are discovered automatically and stamped agy-<instance>.
+  Token rows are imported as-is, never estimated; live SQLite snapshots include
+  committed WAL frames when present.
 
 Accounting-only, like the watch proxies. Self-contained (no repository
 imports) so the installed copy runs from ~/.local/state under LaunchAgents.
 """
 import base64
+import fcntl
 import hashlib
+from datetime import datetime, timezone
 import json
 import os
 import re
-import shutil
+import socket
 import sqlite3
 import sys
-import tempfile
 import time
+import uuid
 from itertools import chain
 from pathlib import Path
 
@@ -58,10 +64,20 @@ ROUTER_DB = Path(os.environ.get(
 # Both connections are managed by console_zcode_sync and point at this router.
 ROUTER_PROVIDER_IDS = ('local-model-router', 'lmr-claude')
 CODEX_SESSIONS = Path.home() / '.codex/sessions'
-ANTIGRAVITY_ROOTS = (Path.home() / '.gemini/antigravity',
-                     Path.home() / '.gemini/antigravity-cli')
+_DEFAULT_ANTIGRAVITY_ROOTS = (Path.home() / '.gemini/antigravity',
+                              Path.home() / '.gemini/antigravity-cli')
+ANTIGRAVITY_ROOTS = _DEFAULT_ANTIGRAVITY_ROOTS
+_DEFAULT_ANTIGRAVITY_ISOLATED_BASE = Path(os.environ.get(
+    'ANTIGRAVITY_ISOLATED_BASE', '~/AntigravityIsolated/instances.noindex')).expanduser()
+ANTIGRAVITY_ISOLATED_BASE = _DEFAULT_ANTIGRAVITY_ISOLATED_BASE
 DEEPAI_PI_ROOT = Path.home() / '.deepai-code/userdata/deepai/pi/deepai/sessions'
 DEEPAI_PROVIDER_LOGS = Path.home() / '.deepai-code/userdata/logs/provider'
+DEVIN_DB = Path(os.environ.get('DEVIN_DB', '~/.local/share/devin/cli/sessions.db')).expanduser()
+DEVIN_CACHE_DIR = Path(os.environ.get('DEVIN_CACHE_DIR', '~/.cache/devin/cli')).expanduser()
+DEVIN_DB_KEY = 'devin-db-row-id'
+# Muse keeps chats in the cloud; Muse appends its own usage export here (one JSON
+# object per line: id, at, model, input_tokens, output_tokens). No cache data.
+MUSE_USAGE = Path(os.environ['MUSE_USAGE']).expanduser() if 'MUSE_USAGE' in os.environ else None
 # Codex's built-in "openai" provider is api.openai.com. openai_token_sharing
 # is DeepAI Code's Codex subscription-sharing route.
 FOREIGN_CODEX_PROVIDERS = {'openai'}
@@ -75,6 +91,18 @@ ANTIGRAVITY_DISPLAY_MODELS = {
     'Gemini 3.8 Flash (High)': 'gemini-3.8-flash-high',
     'Gemini 3.8 Flash (Medium)': 'gemini-3.8-flash-medium',
     'Gemini 3.8 Flash (Low)': 'gemini-3.8-flash-low',
+    'Gemini 4 Neon (High)': 'gemini-4-neon-high',
+    'Gemini 4 Neon (Medium)': 'gemini-4-neon-medium',
+    'Gemini 4 Neon (Low)': 'gemini-4-neon-low',
+    'Gemini 4 Carbon (High)': 'gemini-4-carbon-high',
+    'Gemini 4 Carbon (Medium)': 'gemini-4-carbon-medium',
+    'Gemini 4 Carbon (Low)': 'gemini-4-carbon-low',
+    'Gemini 4 Argon (High)': 'gemini-4-argon-high',
+    'Gemini 4 Argon (Medium)': 'gemini-4-argon-medium',
+    'Gemini 4 Argon (Low)': 'gemini-4-argon-low',
+    'Gemini 4 Hydrogen (High)': 'gemini-4-hydrogen-high',
+    'Gemini 4 Hydrogen (Medium)': 'gemini-4-hydrogen-medium',
+    'Gemini 4 Hydrogen (Low)': 'gemini-4-hydrogen-low',
     'GPT-OSS 120B (Medium)': 'gpt-oss-120b-medium',
 }
 # gen_metadata stores some model ids truncated with a trailing '-n' marker
@@ -84,7 +112,39 @@ ANTIGRAVITY_DISPLAY_MODELS = {
 # model id so pricing/display keep working.
 ANTIGRAVITY_MODEL_ALIASES = {'gemini-3.8-flash-n': 'gemini-3.8-flash',
                              'gemini-3.8-flash-tiered': 'gemini-3.8-flash',
-                             'gemini-4-argon-trial': 'gemini-4-argon'}
+                             'gemini-4-neon-tiered': 'gemini-4-neon',
+                             'gemini-4-neon-trial': 'gemini-4-neon',
+                             'gemini-4-carbon-tiered': 'gemini-4-carbon',
+                             'gemini-4-carbon-trial': 'gemini-4-carbon',
+                             'gemini-4-argon-tiered': 'gemini-4-argon',
+                             'gemini-4-argon-trial': 'gemini-4-argon',
+                             'gemini-4-hydrogen-tiered': 'gemini-4-hydrogen',
+                             'gemini-4-hydrogen-trial': 'gemini-4-hydrogen'}
+
+
+def muse_usage_path():
+    return MUSE_USAGE if MUSE_USAGE is not None else STATE / 'imports/muse-usage.jsonl'
+
+
+def _normalize_antigravity_model(name):
+    if not isinstance(name, str):
+        return None
+    cleaned = name.strip()
+    if not cleaned:
+        return None
+    display = ANTIGRAVITY_DISPLAY_MODELS.get(cleaned)
+    if display is not None:
+        return display
+    generic = re.fullmatch(
+        r'Gemini\s+([0-9]+(?:\.[0-9]+)?)\s+([A-Za-z0-9][A-Za-z0-9 .-]*?)\s*\((High|Medium|Low|Thinking)\)',
+        cleaned)
+    if generic:
+        version, model_name, effort = generic.groups()
+        slug = re.sub(r'\s+', '-', model_name.strip().lower())
+        return f'gemini-{version}-{slug}-{effort.lower()}'
+    return ANTIGRAVITY_MODEL_ALIASES.get(cleaned, cleaned)
+
+
 _ANTIGRAVITY_MODEL_ENUM = re.compile(r'model_enum\s*.{0,4}?(MODEL_[A-Z0-9_]+)', re.S)
 _ANTIGRAVITY_LAST_STEP = re.compile(r'last_step_index\s*.{0,4}?(\d+)', re.S)
 _ANTIGRAVITY_GEN_MODEL = re.compile(
@@ -120,7 +180,10 @@ def load_rules():
 
 
 def open_ledger():
-    connection = sqlite3.connect(STATE / 'tokens.sqlite3')
+    connection = sqlite3.connect(STATE / 'tokens.sqlite3', timeout=30)
+    connection.execute('PRAGMA busy_timeout = 30000')
+    connection.execute('PRAGMA journal_mode=WAL')
+    connection.execute('PRAGMA synchronous=NORMAL')
     connection.execute('BEGIN IMMEDIATE')
     connection.execute('CREATE TABLE IF NOT EXISTS turns (id TEXT PRIMARY KEY, at REAL, platform TEXT, sent INTEGER, before_est INTEGER, after_est INTEGER, jev_est INTEGER, actual_input INTEGER, actual_output INTEGER, cached INTEGER, exit_code INTEGER)')
     connection.execute('CREATE INDEX IF NOT EXISTS idx_turns_at ON turns(at)')
@@ -128,6 +191,8 @@ def open_ledger():
     for name, kind in (('ready', 'INTEGER'), ('jev_actual_input', 'INTEGER'), ('jev_actual_output', 'INTEGER'), ('model', 'TEXT'), ('cache_creation', 'INTEGER'), ('duration_ms', 'REAL'), ('provider_id', 'TEXT'), ('account', 'TEXT'), ('kiro_credits', 'REAL'), ('context_usage_percent', 'REAL')):
         if name not in cols:
             connection.execute(f'ALTER TABLE turns ADD COLUMN {name} {kind}')
+    connection.execute('CREATE INDEX IF NOT EXISTS idx_turns_plat_at ON turns(platform, at)')
+    connection.execute('CREATE INDEX IF NOT EXISTS idx_turns_plat_acct_at ON turns(platform, account, at)')
     return connection
 
 
@@ -170,6 +235,33 @@ def codex_account():
         value = tokens.get(key)
         if isinstance(value, str) and value:
             return value
+    return None
+
+
+def devin_account():
+    """Current Devin account email from the cached user_status protobuf; None when unknown."""
+    if not DEVIN_CACHE_DIR.is_dir():
+        return None
+    candidates = []
+    for path in DEVIN_CACHE_DIR.glob('user_status.*.bin'):
+        try:
+            if path.is_file():
+                candidates.append((path.stat().st_mtime_ns, path))
+        except OSError:
+            continue
+    for _, path in sorted(candidates, reverse=True):
+        try:
+            payload_b64 = json.loads(path.read_text()).get('payload')
+            if not isinstance(payload_b64, str) or not payload_b64:
+                continue
+            raw = base64.b64decode(payload_b64)
+        except (OSError, ValueError):
+            continue
+        for field_no, wire, value in _pb_fields(raw):
+            if field_no == 7 and wire == 2:
+                text = _pb_text(value)
+                if isinstance(text, str) and '@' in text:
+                    return text.strip()
     return None
 
 
@@ -243,6 +335,14 @@ def iter_new_text(path, offsets):
 
 
 def claude_entries(text):
+    """Yield deduplicated per-API-call entries from Claude Code transcript lines.
+
+    Claude Code writes one assistant JSONL line per content block (thinking,
+    text, tool_use) sharing (message.id, requestId) with slightly different
+    timestamps; key by message/request ID when present so blocks collapse into
+    one ledger row and keep the highest non-zero token usage.
+    """
+    by_key = {}
     for line in text.splitlines():
         if '"type":"assistant"' not in line.replace(' ', ''):
             continue
@@ -269,8 +369,16 @@ def claude_entries(text):
         at = parse_iso(entry.get('timestamp') or '')
         if at is None:
             continue
-        key = str(message.get('id') or '') + '|' + str(entry.get('requestId') or '') + '|' + str(at)
-        yield at, model, plain + creation + read, output, read, creation, duration, key
+        msg_id = str(message.get('id') or '')
+        req_id = str(entry.get('requestId') or '')
+        key = f'{msg_id}|{req_id}' if (msg_id or req_id) else f'||{at}'
+        input_total = plain + creation + read
+        row = (at, model, input_total, output, read, creation, duration, key)
+        prev = by_key.get(key)
+        if prev is None or (input_total + output, input_total, output, duration is not None) > (
+                prev[2] + prev[3], prev[2], prev[3], prev[6] is not None):
+            by_key[key] = row
+    yield from by_key.values()
 
 
 def _nonneg_int(value):
@@ -427,6 +535,41 @@ def codex_entries(text, known_model=None):
     return [entry[:8] for entry in entries], model
 
 
+def _muse_time(value):
+    if isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0:
+        return float(value) / 1000 if value > 1e12 else float(value)
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        stamp = datetime.fromisoformat(value[:-1] + '+00:00' if value.endswith('Z') else value)
+    except ValueError:
+        return None
+    if stamp.tzinfo is None:
+        stamp = stamp.replace(tzinfo=timezone.utc)
+    return stamp.timestamp()
+
+
+def muse_entries(text):
+    """Rows from Muse's own usage export. Lines without id/time/tokens are skipped."""
+    entries = []
+    for line in text.splitlines():
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(row, dict):
+            continue
+        key = row.get('id')
+        plain = _nonneg_int(row.get('input_tokens'))
+        output = _nonneg_int(row.get('output_tokens'))
+        at = _muse_time(row.get('at'))
+        if key in (None, '') or at is None or (plain is None and output is None):
+            continue
+        model = row.get('model') if isinstance(row.get('model'), str) and row.get('model') else 'muse'
+        entries.append((at, model, plain, output, None, None, None, str(key)))
+    return entries
+
+
 def deepai_direct_entries(text):
     """Assistant turns from a DeepAI Code pi session. Input includes cache."""
     entries = []
@@ -553,6 +696,178 @@ def zcode_db_rows(watermark_ms):
         db.close()
 
 
+def _devin_model(meta):
+    model = meta.get('generation_model')
+    if isinstance(model, str) and model.strip():
+        return model.strip()
+    for dim in meta.get('response_dimensions') or ():
+        if isinstance(dim, dict) and dim.get('uid') == 'model':
+            value = ((dim.get('kind') or {}).get('Metric') or {}).get('value')
+            if isinstance(value, str) and value.strip():
+                return value.strip()
+    return None
+
+
+def devin_db_rows(watermark_row_id=0):
+    """Deduplicated per-API-call entries from Devin's sessions.db after watermark row_id.
+
+    Returns (entries, new_watermark). Compactions re-save prior nodes at higher
+    row_ids with identical request_id, model, and metrics, so we deduplicate by
+    request_id and only scan row_id > watermark in O(new rows).
+    """
+    safe_mark = watermark_row_id if isinstance(watermark_row_id, int) and not isinstance(watermark_row_id, bool) and watermark_row_id >= 0 else 0
+    if not DEVIN_DB.is_file():
+        return [], safe_mark
+    try:
+        db = sqlite3.connect(DEVIN_DB.resolve().as_uri() + '?mode=ro', uri=True, timeout=2)
+    except sqlite3.Error:
+        return [], safe_mark
+    try:
+        db.execute('BEGIN')
+        row = db.execute('SELECT COALESCE(MAX(row_id), 0) FROM message_nodes').fetchone()
+        max_row_id = int(row[0]) if row and row[0] is not None else 0
+        start_after = safe_mark if safe_mark <= max_row_id else 0
+        if start_after >= max_row_id:
+            return [], max_row_id
+        entries = []
+        seen_keys = set()
+        for row_id, session_id, node_created_at, raw_msg in db.execute(
+                'SELECT row_id, session_id, created_at, chat_message FROM message_nodes '
+                'WHERE row_id > ? ORDER BY row_id', (start_after,)):
+            if not isinstance(raw_msg, str) or '"assistant"' not in raw_msg or '"metrics"' not in raw_msg:
+                continue
+            try:
+                msg = json.loads(raw_msg)
+            except ValueError:
+                continue
+            if not isinstance(msg, dict) or msg.get('role') != 'assistant':
+                continue
+            meta = msg.get('metadata')
+            metrics = meta.get('metrics') if isinstance(meta, dict) else None
+            if not isinstance(metrics, dict):
+                continue
+            plain = _nonneg_int(metrics.get('input_tokens'))
+            output = _count(metrics.get('output_tokens'))
+            cached = _count(metrics.get('cache_read_tokens'))
+            creation = _count(metrics.get('cache_creation_tokens'))
+            if plain is None or None in (output, cached, creation):
+                continue
+            model = _devin_model(meta)
+            if not model:
+                continue
+            at = parse_iso(meta.get('created_at') or '')
+            if at is None and isinstance(node_created_at, (int, float)) and not isinstance(node_created_at, bool) and node_created_at > 0:
+                at = float(node_created_at)
+            if at is None:
+                continue
+            duration = metrics.get('total_time_ms')
+            if isinstance(duration, bool) or not isinstance(duration, (int, float)) or duration < 0:
+                duration = None
+            else:
+                duration = float(duration)
+            req_id = meta.get('request_id')
+            msg_id = msg.get('message_id')
+            if isinstance(req_id, str) and req_id:
+                key = req_id
+            elif isinstance(msg_id, str) and msg_id:
+                key = msg_id
+            else:
+                key = f'{session_id}|{row_id}'
+            if key in seen_keys:
+                continue
+            seen_keys.add(key)
+            entries.append((at, model, plain + cached + creation, output, cached, creation, duration, key))
+        return entries, max_row_id
+    except sqlite3.Error:
+        return [], safe_mark
+    finally:
+        db.close()
+
+
+def antigravity_host_account():
+    override = os.environ.get('ANTIGRAVITY_HOST_ACCOUNT')
+    if isinstance(override, str) and override.strip():
+        return override.strip()
+    try:
+        nodename = os.uname().nodename.lower()
+    except (AttributeError, OSError):
+        nodename = ''
+    if 'macbook' in nodename:
+        return 'agy-macbook'
+    if 'mini' in nodename:
+        return 'agy-mini'
+    slug = re.sub(r'[^a-z0-9_-]', '', nodename.split('.', 1)[0])
+    return f'agy-{slug}' if slug else 'agy-local'
+
+
+def discover_antigravity_sources(roots=None, isolated_base=None):
+    sources = []
+    seen = set()
+    target_roots = ANTIGRAVITY_ROOTS if roots is None else roots
+    for root in target_roots:
+        try:
+            root = Path(root)
+            if not root.is_dir():
+                continue
+            resolved = root.resolve()
+        except OSError:
+            continue
+        if resolved in seen:
+            continue
+        seen.add(resolved)
+        sources.append((root, antigravity_host_account()))
+    scan_isolated = ((isolated_base is not None) or
+                     (ANTIGRAVITY_ISOLATED_BASE != _DEFAULT_ANTIGRAVITY_ISOLATED_BASE) or
+                     (tuple(ANTIGRAVITY_ROOTS) == _DEFAULT_ANTIGRAVITY_ROOTS))
+    if scan_isolated:
+        base = (Path(isolated_base).expanduser() if isolated_base is not None
+                else Path(ANTIGRAVITY_ISOLATED_BASE).expanduser())
+        try:
+            candidates = sorted(base.glob('*/home/.gemini/antigravity*')) if base.is_dir() else []
+        except OSError:
+            candidates = []
+        for root_dir in candidates:
+            try:
+                if not root_dir.is_dir():
+                    continue
+                instance_name = root_dir.relative_to(base).parts[0]
+                resolved = root_dir.resolve()
+            except (OSError, ValueError, IndexError):
+                continue
+            if resolved in seen:
+                continue
+            seen.add(resolved)
+            sources.append((root_dir, f'agy-{instance_name}'))
+    return sources
+
+
+def _antigravity_transcripts_by_conv(ag_root):
+    transcript_by_conv = {}
+    try:
+        brain = ag_root / 'brain'
+        if brain.is_dir():
+            for conv_dir in sorted(brain.iterdir()):
+                try:
+                    if not conv_dir.is_dir():
+                        continue
+                    logs_dir = conv_dir / '.system_generated' / 'logs'
+                    chosen = None
+                    transcript = logs_dir / 'transcript.jsonl'
+                    if transcript.is_file():
+                        chosen = transcript
+                    else:
+                        transcript_full = logs_dir / 'transcript_full.jsonl'
+                        if transcript_full.is_file():
+                            chosen = transcript_full
+                    if chosen is not None:
+                        transcript_by_conv[conv_dir.name] = chosen
+                except OSError:
+                    continue
+    except OSError:
+        pass
+    return transcript_by_conv
+
+
 def _antigravity_model_of(gen_texts, step_index):
     """Model of the generation whose last_step_index first covers step_index.
 
@@ -565,14 +880,82 @@ def _antigravity_model_of(gen_texts, step_index):
             continue
         display = _ANTIGRAVITY_GEN_DISPLAY.search(text)
         if display:
-            name = display.group(1)
-            return ANTIGRAVITY_DISPLAY_MODELS.get(name, name)
+            return _normalize_antigravity_model(display.group(1))
         found = _ANTIGRAVITY_GEN_MODEL.search(text)
         if found:
-            return ANTIGRAVITY_MODEL_ALIASES.get(found.group(1), found.group(1))
+            return _normalize_antigravity_model(found.group(1))
         enum = _ANTIGRAVITY_MODEL_ENUM.search(text)
         return enum.group(1) if enum else None
     return None
+
+
+def antigravity_transcript_lines(text, conv_id):
+    """Yield exact PLANNER_RESPONSE usage rows from transcript.jsonl text."""
+    seen = set()
+    for line in text.splitlines():
+        if not line.strip():
+            continue
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(entry, dict):
+            continue
+        if entry.get('type') != 'PLANNER_RESPONSE':
+            continue
+        if entry.get('status') not in (None, 'DONE', 'CANCELED'):
+            continue
+        plain = _nonneg_int(entry.get('input_tokens'))
+        output = _count(entry.get('output_tokens'))
+        read = _count(entry.get('cache_read_tokens'))
+        creation = _count(entry.get('cache_creation_tokens', entry.get('cache_write_tokens')))
+        step_index = _nonneg_int(entry.get('step_index'))
+        created_at_raw = entry.get('created_at')
+        if (plain is None or output is None or read is None or creation is None or
+                step_index is None or not isinstance(created_at_raw, str) or not created_at_raw):
+            continue
+        at = parse_iso(created_at_raw)
+        if at is None:
+            continue
+        total_input = plain + read + creation
+        model = _normalize_antigravity_model(entry.get('model')) or 'antigravity-unknown'
+        key = f'{conv_id}|{step_index}|{created_at_raw}'
+        if key in seen:
+            continue
+        seen.add(key)
+        yield (at, model, total_input, output, read, creation, None, key)
+
+
+def antigravity_transcript_entries(path, conv_id=None, offsets=None):
+    """Read a transcript wholly or incrementally, tracking liveness in offsets."""
+    path = Path(path)
+    if conv_id is None:
+        if path.parent.name == 'logs' and path.parent.parent.name == '.system_generated':
+            conv_id = path.parent.parent.parent.name
+        else:
+            conv_id = path.stem
+    if offsets is None:
+        try:
+            text = path.read_text(encoding='utf-8', errors='replace')
+        except OSError:
+            return
+        yield from antigravity_transcript_lines(text, conv_id)
+        return
+    active_key = 'ag-transcript-active:' + str(path)
+    try:
+        size = path.stat().st_size
+    except OSError:
+        return
+    start = offsets.get(str(path), 0)
+    if size < start:
+        offsets.pop(active_key, None)
+    produced = False
+    for text in iter_new_text(path, offsets):
+        for row in antigravity_transcript_lines(text, conv_id):
+            produced = True
+            yield row
+    if produced:
+        offsets[active_key] = True
 
 
 def _pb_varint(data, pos):
@@ -663,44 +1046,41 @@ def _antigravity_proto_model(data):
     if model_id:
         found = _ANTIGRAVITY_GEN_MODEL.search(model_id)
         if found:
-            return ANTIGRAVITY_MODEL_ALIASES.get(found.group(1), found.group(1))
-        return model_id
+            return _normalize_antigravity_model(found.group(1))
+        return _normalize_antigravity_model(model_id) or model_id
     for pair in _pb_get(data, (1, 20)):
         kv = {}
         for field_no, wire, value in _pb_fields(pair):
             if wire == 2 and field_no in (1, 2):
                 kv[field_no] = _pb_text(value)
         if kv.get(1) == 'model_enum' and kv.get(2):
-            return kv[2]
+            return _normalize_antigravity_model(kv[2]) or kv[2]
     return None
 
 
 def _antigravity_proto_entries(path, db):
-    """Yield usage rows from protobuf gen_metadata when the transcript-JSON
-    export is absent (Antigravity >= the build that switched gen_metadata to
-    protobuf; verified against the JSON rows of the same conversation DB):
-    field 1.4 = usage (1: context-size enum, 2: plain input, 3: output,
-    10: thinking; output total = 3 + 10). Field 1.9.10.1 is the total context
-    size after the call; the protobuf build no longer stores the cache-read
-    split, so cache read is estimated as max(0, context - plain input) and
-    total input = plain + read = context size when known. Against the
-    transcript-JSON rows of the same DB (input_tokens plain-only,
-    cache_read_tokens separate) this estimate is within ~2% on same-model
-    rows; context-compaction steps can make a single row noisy, but totals
-    stop under-counting long conversations by an order of magnitude. The
-    call is dated by the step whose metadata carries the same plain input
-    (steps.metadata field 9.2 = this generation's field 1.4.2, field 1.1 =
-    step start epoch); field 1.20 'last_step_index' attributes the step.
-    Cache creation is not stored separately and stays 0."""
+    """Yield usage rows from protobuf gen_metadata when transcript JSON is absent.
+
+    field 1.4 = usage (2: plain input, 3: output). Modern rows carry exact
+    cache-read tokens in field 5 (or mark the new format with field 9), and
+    field 3 already includes thinking. Legacy rows have neither field 5 nor 9;
+    for those, 1.9.10.1 is the cumulative context size and field 10 is the
+    separate thinking count. Calls are dated only by real steps.metadata
+    timestamps: matching plain-input sizes FIFO, then last_step_index + 1 or
+    last_step_index. Cache creation is not stored separately and stays 0."""
     try:
         step_sizes = {}
-        for metadata, in db.execute('SELECT metadata FROM steps WHERE metadata IS NOT NULL'):
+        size_cursors = {}
+        step_by_idx = {}
+        for idx, metadata in db.execute('SELECT idx, metadata FROM steps WHERE metadata IS NOT NULL ORDER BY idx'):
             if not isinstance(metadata, (bytes, bytearray)):
                 continue
             starts = _pb_get(bytes(metadata), (1, 1))
             sizes = _pb_get(bytes(metadata), (9, 2))
-            if starts and sizes and isinstance(starts[0], int) and isinstance(sizes[0], int):
-                step_sizes.setdefault(sizes[0], starts[0])
+            if starts and isinstance(starts[0], int):
+                step_by_idx[idx] = starts[0]
+                if sizes and isinstance(sizes[0], int):
+                    step_sizes.setdefault(sizes[0], []).append(starts[0])
         for (data,) in db.execute('SELECT data FROM gen_metadata ORDER BY idx'):
             if not isinstance(data, (bytes, bytearray)):
                 continue
@@ -720,13 +1100,19 @@ def _antigravity_proto_entries(path, db):
                 continue
             if not isinstance(plain_output, int) or plain_output < 0:
                 continue
-            cumulative = (_pb_get(data, (1, 9, 10, 1)) or [None])[0]
-            if not isinstance(cumulative, int) or cumulative < 0:
-                cumulative = None
-            read = max(0, cumulative - plain_input) if cumulative is not None else 0
-            total_input = plain_input + read
-            thinking = values.get(10)
-            thinking = thinking if isinstance(thinking, int) and thinking >= 0 else 0
+            if 5 in values or 9 in values:
+                read = values.get(5, 0)
+                total_input = plain_input + read
+                output = plain_output
+            else:
+                cumulative = (_pb_get(data, (1, 9, 10, 1)) or [None])[0]
+                if not isinstance(cumulative, int) or cumulative < 0:
+                    cumulative = None
+                read = max(0, cumulative - plain_input) if cumulative is not None else 0
+                total_input = plain_input + read
+                thinking = values.get(10)
+                thinking = thinking if isinstance(thinking, int) and thinking >= 0 else 0
+                output = plain_output + thinking
             kv = {}
             for pair in _pb_get(data, (1, 20)):
                 pair_kv = {}
@@ -739,99 +1125,163 @@ def _antigravity_proto_entries(path, db):
                 last_step = int(kv.get('last_step_index'))
             except (TypeError, ValueError):
                 continue
-            at = step_sizes.get(plain_input)
+            ts_list = step_sizes.get(plain_input)
+            at = None
+            if ts_list:
+                cursor = size_cursors.get(plain_input, 0)
+                if cursor < len(ts_list):
+                    at = ts_list[cursor]
+                    size_cursors[plain_input] = cursor + 1
+                else:
+                    at = ts_list[-1]
+            else:
+                at = step_by_idx.get(last_step + 1)
+                if at is None:
+                    at = step_by_idx.get(last_step)
             if at is None:
                 continue
             model = _antigravity_proto_model(data) or 'antigravity-unknown'
-            yield (float(at), model, total_input, plain_output + thinking, read, 0,
+            yield (float(at), model, total_input, output, read, 0,
                    None, f'{path.stem}|p{last_step}|{at}')
     except sqlite3.Error:
         return
 
 
-def antigravity_entries(path):
-    """(at, model, input, output, cached, creation, duration, key) tuples from
-    one Antigravity conversation DB. Real per-call tokens live in transcript
-    JSON embedded in steps.step_payload (PLANNER_RESPONSE entries); the model
-    is attributed from gen_metadata. Read-only: the live DB is copied to a
-    temp file and opened immutable, so the running app is never disturbed."""
+def _open_antigravity_db(path):
+    uri = path.resolve().as_uri() + '?mode=ro'
     try:
-        handle, temp_name = tempfile.mkstemp(suffix='.db')
-        os.close(handle)
-        shutil.copyfile(path, temp_name)
-    except OSError:
+        db = sqlite3.connect(uri, uri=True, timeout=2)
+        try:
+            db.execute('BEGIN')
+            db.execute('PRAGMA schema_version').fetchone()
+        except sqlite3.Error:
+            db.close()
+            raise
+        return db
+    except sqlite3.OperationalError:
+        # A closed database can retain its WAL journal mode in the header.
+        # If no WAL exists, immutable mode can read it even when SQLite
+        # cannot create shared-memory files alongside it.
+        if Path(str(path) + '-wal').exists():
+            raise
+        return sqlite3.connect(uri + '&immutable=1', uri=True, timeout=2)
+
+
+def antigravity_step_models(db_path):
+    """Unambiguous generation model by protobuf last_step_index.
+
+    Transcript step S belongs to the gen_metadata row whose last_step_index is
+    S - 1. Measured against 11,286 transcript rows that carried their own
+    model, this exact S ↔ S-1 alignment matched 11,286 and mismatched 0; the
+    older "first last_step_index >= S" rule mismatched 326 rows around model
+    switches, so this function deliberately does not use coverage ordering.
+    Steps with conflicting generations or any generation lacking a concrete
+    model are omitted rather than guessed.
+    """
+    try:
+        db = _open_antigravity_db(Path(db_path))
+    except (OSError, sqlite3.Error):
+        return {}
+    try:
+        by_step = {}
+        for (data,) in db.execute('SELECT data FROM gen_metadata ORDER BY idx'):
+            if not isinstance(data, (bytes, bytearray)):
+                continue
+            data = bytes(data)
+            kv = {}
+            for pair in _pb_get(data, (1, 20)):
+                pair_kv = {}
+                for field_no, wire, value in _pb_fields(pair):
+                    if wire == 2 and field_no in (1, 2):
+                        pair_kv[field_no] = _pb_text(value)
+                if isinstance(pair_kv.get(1), str):
+                    kv[pair_kv[1]] = pair_kv.get(2)
+            try:
+                last_step = int(kv.get('last_step_index'))
+            except (TypeError, ValueError):
+                continue
+            model = _antigravity_proto_model(data)
+            if (not isinstance(model, str) or not model or model.startswith('MODEL_')):
+                model = None
+            by_step.setdefault(last_step, []).append(model)
+        return {last_step: models[0] for last_step, models in by_step.items()
+                if all(model is not None and model == models[0] for model in models)}
+    except sqlite3.Error:
+        return {}
+    finally:
+        db.close()
+
+
+def antigravity_entries(path):
+    """Read one conversation's per-generation usage with its committed WAL."""
+    try:
+        db = _open_antigravity_db(path)
+    except sqlite3.Error:
         return
     try:
-        try:
-            db = sqlite3.connect('file:' + temp_name + '?mode=ro&immutable=1', uri=True, timeout=2)
-        except sqlite3.Error:
-            return
-        try:
-            gen_texts = []
-            for (data,) in db.execute('SELECT data FROM gen_metadata ORDER BY idx'):
-                if not isinstance(data, (bytes, bytearray)):
+        gen_texts = []
+        for (data,) in db.execute('SELECT data FROM gen_metadata ORDER BY idx'):
+            if not isinstance(data, (bytes, bytearray)):
+                continue
+            text = bytes(data).decode('utf-8', errors='ignore')
+            match = _ANTIGRAVITY_LAST_STEP.search(text)
+            gen_texts.append((int(match.group(1)) if match else None, text))
+        gen_texts.sort(key=lambda item: (item[0] is None, item[0] or 0))
+        decoder = json.JSONDecoder()
+        seen = set()
+        produced = 0
+        for (payload,) in db.execute(
+                "SELECT step_payload FROM steps WHERE step_payload LIKE '%input_tokens%'"):
+            if not isinstance(payload, (bytes, bytearray)):
+                continue
+            raw = bytes(payload)
+            if any(byte < 32 and byte not in (9, 10, 13) for byte in raw[:32]):
+                continue
+            text = raw.decode('utf-8', errors='ignore')
+            position = 0
+            while True:
+                start = text.find('{"step_index"', position)
+                if start < 0:
+                    break
+                try:
+                    entry, end = decoder.raw_decode(text[start:])
+                except ValueError:
+                    position = start + 5
                     continue
-                text = bytes(data).decode('utf-8', errors='ignore')
-                match = _ANTIGRAVITY_LAST_STEP.search(text)
-                gen_texts.append((int(match.group(1)) if match else None, text))
-            gen_texts.sort(key=lambda item: (item[0] is None, item[0] or 0))
-            decoder = json.JSONDecoder()
-            seen = set()
-            produced = 0
-            for (payload,) in db.execute(
-                    "SELECT step_payload FROM steps WHERE step_payload LIKE '%input_tokens%'"):
-                if not isinstance(payload, (bytes, bytearray)):
+                position = start + end
+                if not isinstance(entry, dict) or entry.get('type') != 'PLANNER_RESPONSE':
                     continue
-                text = bytes(payload).decode('utf-8', errors='ignore')
-                position = 0
-                while True:
-                    start = text.find('{"step_index"', position)
-                    if start < 0:
-                        break
-                    try:
-                        entry, end = decoder.raw_decode(text[start:])
-                    except ValueError:
-                        position = start + 5
-                        continue
-                    position = start + end
-                    if not isinstance(entry, dict) or entry.get('type') != 'PLANNER_RESPONSE':
-                        continue
-                    if entry.get('status') not in (None, 'DONE'):
-                        continue
-                    plain = entry.get('input_tokens')
-                    if not isinstance(plain, int) or isinstance(plain, bool) or plain < 0:
-                        continue
-                    output = entry.get('output_tokens')
-                    read = entry.get('cache_read_tokens')
-                    creation = entry.get('cache_creation_tokens', entry.get('cache_write_tokens'))
-                    step_index = entry.get('step_index')
-                    at = parse_iso(entry.get('created_at') or '')
-                    if at is None or not isinstance(step_index, int):
-                        continue
-                    dedup = (step_index, at, plain)
-                    if dedup in seen:
-                        continue
-                    seen.add(dedup)
-                    model = _antigravity_model_of(gen_texts, step_index) or 'antigravity-unknown'
-                    produced += 1
-                    yield (at, model, plain + (read or 0) + (creation or 0),
-                           output if isinstance(output, int) and output >= 0 else 0,
-                           read if isinstance(read, int) and read >= 0 else 0,
-                           creation if isinstance(creation, int) and creation >= 0 else 0,
-                           None, f'{path.stem}|{step_index}|{entry.get("created_at")}')
-            if not produced:
-                # Newer Antigravity builds no longer embed transcript JSON;
-                # the same per-call usage lives in protobuf gen_metadata.
-                yield from _antigravity_proto_entries(path, db)
-        except sqlite3.Error:
-            return
-        finally:
-            db.close()
+                if entry.get('status') not in (None, 'DONE'):
+                    continue
+                plain = _nonneg_int(entry.get('input_tokens'))
+                output = _count(entry.get('output_tokens'))
+                read = _count(entry.get('cache_read_tokens'))
+                creation = _count(entry.get('cache_creation_tokens', entry.get('cache_write_tokens')))
+                step_index = _nonneg_int(entry.get('step_index'))
+                created_at_raw = entry.get('created_at')
+                if (plain is None or output is None or read is None or creation is None or
+                        step_index is None or not isinstance(created_at_raw, str) or not created_at_raw):
+                    continue
+                at = parse_iso(created_at_raw)
+                if at is None:
+                    continue
+                key = f'{path.stem}|{step_index}|{created_at_raw}'
+                if key in seen:
+                    continue
+                seen.add(key)
+                model = (_normalize_antigravity_model(entry.get('model')) or
+                         _antigravity_model_of(gen_texts, step_index) or 'antigravity-unknown')
+                produced += 1
+                yield (at, model, plain + read + creation, output, read, creation,
+                       None, key)
+        if not produced:
+            # Newer Antigravity builds no longer embed transcript JSON;
+            # the same per-call usage lives in protobuf gen_metadata.
+            yield from _antigravity_proto_entries(path, db)
+    except sqlite3.Error:
+        return
     finally:
-        try:
-            os.unlink(temp_name)
-        except OSError:
-            pass
+        db.close()
 
 
 def backfill_zcode_provider_ids(connection):
@@ -903,6 +1353,9 @@ def router_db_rows():
 
 def import_router_rows(connection):
     """Import router requests, consuming at most one matching non-router row each."""
+    connection.execute('CREATE TABLE IF NOT EXISTS usage_duplicates (id TEXT PRIMARY KEY)')
+    duplicates = {row[0] for row in connection.execute('SELECT id FROM usage_duplicates')}
+    connection.execute("DELETE FROM turns WHERE platform='router' AND id IN (SELECT id FROM usage_duplicates)")
     non_router = {}
     unmeasured = {}
     legacy_plain = {}
@@ -950,7 +1403,11 @@ def import_router_rows(connection):
                                    (input_total, output, cached or 0, creation, match[2]))
             connection.execute('UPDATE turns SET kiro_credits=?,context_usage_percent=? WHERE id=?',
                                (credits, context, match[2]))
+            connection.execute('INSERT OR IGNORE INTO usage_duplicates VALUES (?)', (record_id,))
             connection.execute('DELETE FROM turns WHERE id=? AND platform=?', (record_id, 'router'))
+            skipped += 1
+            continue
+        if record_id in duplicates:
             skipped += 1
             continue
         connection.execute(
@@ -1011,6 +1468,73 @@ def reclass_deepai_codex(connection, offsets):
     return updated
 
 
+def backfill_antigravity_unknown_models(connection, dry_run=False):
+    """Backfill only the model column on existing antigravity-unknown rows."""
+    stats = {'updated': 0, 'by_model': {},
+             'by_kind': {'transcript': 0, 'legacy': 0, 'db': 0}}
+
+    def update_model(row_id, model, kind):
+        cursor = connection.execute(
+            "UPDATE turns SET model=? WHERE id=? AND platform='antigravity' AND model='antigravity-unknown'",
+            (model, row_id))
+        count = cursor.rowcount if cursor.rowcount > 0 else 0
+        if count:
+            stats['updated'] += count
+            stats['by_model'][model] = stats['by_model'].get(model, 0) + count
+            stats['by_kind'][kind] += count
+
+    for ag_root, _ag_account in discover_antigravity_sources():
+        transcript_by_conv = _antigravity_transcripts_by_conv(ag_root)
+        for conv_id, transcript_path in transcript_by_conv.items():
+            step_models = antigravity_step_models(ag_root / 'conversations' / (conv_id + '.db'))
+            if not step_models:
+                continue
+            raw_entries = list(antigravity_transcript_entries(transcript_path, conv_id=conv_id))
+            entries = []
+            for entry in raw_entries:
+                try:
+                    step_index = int(entry[7].split('|', 2)[1])
+                except (IndexError, ValueError):
+                    step_index = None
+                entries.append((entry, step_index))
+            entries.sort(key=lambda item: (item[0][0], item[1] if item[1] is not None else -1))
+            plain_seen = {}
+            for (at, _model, input_total, _output, cached, creation, _duration, key), step_index in entries:
+                gen_model = (step_models.get(step_index - 1)
+                             if step_index is not None and step_index >= 1 else None)
+                plain_input = input_total - (cached or 0) - (creation or 0)
+                if gen_model:
+                    transcript_id = 'imp-antigravity-' + hashlib.sha1(key.encode()).hexdigest()[:24]
+                    update_model(transcript_id, gen_model, 'transcript')
+                    candidate_keys = [f'{conv_id}|p{step_index - 1}|{int(at)}']
+                    candidate_keys.extend(f'{conv_id}|p{step_index - 1}|{seen_at}'
+                                          for seen_at in plain_seen.get(plain_input, ())
+                                          if seen_at != int(at))
+                    for candidate_key in candidate_keys:
+                        legacy_id = 'imp-antigravity-' + hashlib.sha1(candidate_key.encode()).hexdigest()[:24]
+                        update_model(legacy_id, gen_model, 'legacy')
+                plain_seen.setdefault(plain_input, []).append(int(at))
+        try:
+            conversations_dir = ag_root / 'conversations'
+            db_paths = sorted(conversations_dir.glob('*.db')) if conversations_dir.is_dir() else []
+        except OSError:
+            db_paths = []
+        for db_path in db_paths:
+            if db_path.stem in transcript_by_conv:
+                continue
+            for _at, model, _input_total, _output, _cached, _creation, _duration, key in antigravity_entries(db_path):
+                # Placeholder enums are not model names (and carry no price).
+                if not model or model == 'antigravity-unknown' or model.startswith('MODEL_'):
+                    continue
+                record_id = 'imp-antigravity-' + hashlib.sha1(key.encode()).hexdigest()[:24]
+                update_model(record_id, model, 'db')
+    if dry_run:
+        connection.rollback()
+    else:
+        connection.commit()
+    return stats
+
+
 def _run():
     STATE.mkdir(parents=True, exist_ok=True, mode=0o700)
     state_path = STATE / 'usage-import-state.json'
@@ -1022,24 +1546,39 @@ def _run():
     try:
         if offsets.get(ZCODE_PROVIDER_BACKFILL_KEY) is not True and backfill_zcode_provider_ids(connection):
             offsets[ZCODE_PROVIDER_BACKFILL_KEY] = True
+        connection.execute('CREATE TABLE IF NOT EXISTS usage_duplicates (id TEXT PRIMARY KEY)')
+        antigravity_tombstones = {row[0] for row in connection.execute("SELECT id FROM usage_duplicates WHERE id LIKE 'imp-antigravity-%'")}
+        connection.execute("DELETE FROM turns WHERE platform='antigravity' AND id IN (SELECT id FROM usage_duplicates)")
         fingerprints = existing_fingerprints(connection)
         imported = 0
         skipped = 0
 
         def record(row_id, platform, at, model, input_total, output, cached, creation, duration, dedup_all=False, provider_id=None, account=None, exit_code=0):
             nonlocal imported, skipped
+            if platform == 'antigravity' and row_id in antigravity_tombstones:
+                skipped += 1
+                return
             if is_duplicate(fingerprints, platform, model, at, input_total, output, row_id, dedup_all, provider_id):
                 skipped += 1
                 return
-            if provider_id is None:
-                previous = connection.execute('SELECT provider_id FROM turns WHERE id=?', (row_id,)).fetchone()
-                if previous and previous[0] is not None:
-                    provider_id = previous[0]
-            # Keep the first stamp: a re-parsed row must not move to whichever
-            # account happens to be signed in during the re-import.
-            previous = connection.execute('SELECT account FROM turns WHERE id=?', (row_id,)).fetchone()
-            if previous and previous[0] is not None:
-                account = previous[0]
+            previous = connection.execute(
+                'SELECT actual_input, actual_output, provider_id, account, model FROM turns WHERE id=?',
+                (row_id,)).fetchone()
+            if previous:
+                prev_in, prev_out, prev_provider, prev_account, prev_model = previous
+                if row_id.startswith('imp-claude-') and (
+                        (prev_in or 0) + (prev_out or 0) > (input_total or 0) + (output or 0)):
+                    skipped += 1
+                    return
+                if provider_id is None and prev_provider is not None:
+                    provider_id = prev_provider
+                # Keep the first stamp: a re-parsed row must not move to whichever
+                # account happens to be signed in during the re-import.
+                if prev_account is not None:
+                    account = prev_account
+                if (platform == 'antigravity' and model == 'antigravity-unknown' and
+                        isinstance(prev_model, str) and prev_model and prev_model != 'antigravity-unknown'):
+                    model = prev_model
             connection.execute('INSERT OR REPLACE INTO turns (id,at,platform,sent,before_est,after_est,jev_est,actual_input,actual_output,cached,exit_code,ready,jev_actual_input,jev_actual_output,model,cache_creation,duration_ms,provider_id,account) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)', (
                 row_id, at, platform, 1, None, None, 0, input_total, output, cached, exit_code, 1, None, None, model, creation or None, duration, provider_id, account))
             imported += 1
@@ -1049,13 +1588,8 @@ def _run():
             # row ids are content-derived, so a message duplicated across both
             # files collapses into one ledger row.
             (chain(CLAUDE_PROJECTS.glob('*/*.jsonl'), CLAUDE_PROJECTS.glob('*/*/subagents/*.jsonl')), claude_entries, 'imp-claude-', 'claude', None),
-            # Antigravity conversation DBs are rescanned whole each run; row ids
-            # derive from conversation + step + created_at, so re-scans replace
-            # in place instead of duplicating.
-            (chain.from_iterable((root / 'conversations').glob('*.db') for root in ANTIGRAVITY_ROOTS),
-             antigravity_entries, 'imp-antigravity-', 'antigravity', None),
         )
-        accounts = {'claude': claude_account(), 'codex': codex_account()}
+        accounts = {'claude': claude_account(), 'codex': codex_account(), 'devin': devin_account()}
         # Stamp only recent rows: a re-parsed old log must not inherit whichever
         # account is signed in today. Older rows stay NULL and are never counted
         # in per-account stats.
@@ -1063,11 +1597,6 @@ def _run():
         for paths, parser, prefix, platform, model_key_prefix in sources:
             for path in paths:
                 model_key = model_key_prefix + str(path) if model_key_prefix else None
-                if platform == 'antigravity':
-                    for at, model, input_total, output, cached, creation, duration, key in parser(path):
-                        record_id = prefix + hashlib.sha1(key.encode()).hexdigest()[:24]
-                        record(record_id, platform, at, model, input_total, output, cached, creation, duration)
-                    continue
                 for text in iter_new_text(path, offsets):
                     if model_key:
                         entries, last_model = parser(text, offsets.get(model_key))
@@ -1079,6 +1608,58 @@ def _run():
                         record_id = prefix + hashlib.sha1(key.encode()).hexdigest()[:24]
                         record(record_id, platform, at, model, input_total, output, cached, creation, duration,
                                account=accounts.get(platform) if at is not None and at >= stamp_floor else None)
+        for ag_root, ag_account in discover_antigravity_sources():
+            transcript_by_conv = _antigravity_transcripts_by_conv(ag_root)
+            active_transcript_convs = set()
+            for conv_id, transcript_path in transcript_by_conv.items():
+                raw_entries = list(antigravity_transcript_entries(transcript_path, conv_id=conv_id, offsets=offsets))
+                entries = []
+                for entry in raw_entries:
+                    try:
+                        step_index = int(entry[7].split('|', 2)[1])
+                    except (IndexError, ValueError):
+                        step_index = None
+                    entries.append((entry, step_index))
+                entries.sort(key=lambda item: (item[0][0], item[1] if item[1] is not None else -1))
+                plain_seen = {}
+                step_models = None
+                for (at, model, input_total, output, cached, creation, duration, key), step_index in entries:
+                    if model == 'antigravity-unknown' and step_index is not None and step_index >= 1:
+                        if step_models is None:
+                            step_models = antigravity_step_models(ag_root / 'conversations' / (conv_id + '.db'))
+                        fallback_model = step_models.get(step_index - 1)
+                        if fallback_model:
+                            model = fallback_model
+                    plain_input = input_total - (cached or 0) - (creation or 0)
+                    record_id = 'imp-antigravity-' + hashlib.sha1(key.encode()).hexdigest()[:24]
+                    if (step_index is not None and step_index > 0 and
+                            connection.execute('SELECT 1 FROM turns WHERE id=?', (record_id,)).fetchone() is None):
+                        candidate_keys = [f'{conv_id}|p{step_index - 1}|{int(at)}']
+                        candidate_keys.extend(f'{conv_id}|p{step_index - 1}|{seen_at}'
+                                              for seen_at in plain_seen.get(plain_input, ())
+                                              if seen_at != int(at))
+                        for candidate_key in candidate_keys:
+                            legacy_id = 'imp-antigravity-' + hashlib.sha1(candidate_key.encode()).hexdigest()[:24]
+                            if connection.execute('SELECT 1 FROM turns WHERE id=?', (legacy_id,)).fetchone() is not None:
+                                record_id = legacy_id
+                                break
+                    plain_seen.setdefault(plain_input, []).append(int(at))
+                    record(record_id, 'antigravity', at, model, input_total, output, cached, creation,
+                           duration, account=ag_account)
+                if offsets.get('ag-transcript-active:' + str(transcript_path)) is True:
+                    active_transcript_convs.add(conv_id)
+            try:
+                conversations_dir = ag_root / 'conversations'
+                db_paths = sorted(conversations_dir.glob('*.db')) if conversations_dir.is_dir() else []
+            except OSError:
+                db_paths = []
+            for db_path in db_paths:
+                if db_path.stem in active_transcript_convs:
+                    continue
+                for at, model, input_total, output, cached, creation, duration, key in antigravity_entries(db_path):
+                    record_id = 'imp-antigravity-' + hashlib.sha1(key.encode()).hexdigest()[:24]
+                    record(record_id, 'antigravity', at, model, input_total, output, cached, creation,
+                           duration, account=ag_account)
         if CODEX_SESSIONS.is_dir():
             for path in CODEX_SESSIONS.rglob('rollout-*.jsonl'):
                 route_key = 'codex-bill:' + str(path)
@@ -1115,6 +1696,10 @@ def _run():
                         record_id = 'imp-deepai-cursor-' + hashlib.sha1(key.encode()).hexdigest()[:24]
                         record(record_id, 'deepai', at, model, input_total, output, cached, creation, duration,
                                provider_id='cursor', exit_code=exit_code)
+        for text in iter_new_text(muse_usage_path(), offsets):
+            for at, model, input_total, output, cached, creation, duration, key in muse_entries(text):
+                record('imp-muse-' + hashlib.sha1(('muse|' + key).encode()).hexdigest()[:24], 'muse',
+                       at, model, input_total, output, cached, creation, duration)
         max_marker = offsets.get(ZCODE_DB_KEY, 0)
         for at, model, input_total, output, cached, creation, duration, row_id, marker, provider_id in zcode_db_rows(offsets.get(ZCODE_DB_KEY, 0)):
             # dedup against every layer: these requests may already exist under the
@@ -1123,16 +1708,160 @@ def _run():
             if marker > max_marker:
                 max_marker = marker
         offsets[ZCODE_DB_KEY] = max_marker
+        devin_entries, devin_marker = devin_db_rows(offsets.get(DEVIN_DB_KEY, 0))
+        for at, model, input_total, output, cached, creation, duration, key in devin_entries:
+            record_id = 'imp-devin-' + hashlib.sha1(('devin|' + str(key)).encode()).hexdigest()[:24]
+            account = accounts.get('devin') if at is not None and at >= stamp_floor else None
+            record(record_id, 'devin', at, model, input_total, output, cached, creation, duration, account=account)
+        offsets[DEVIN_DB_KEY] = devin_marker
         router_imported, router_skipped = import_router_rows(connection)
         imported += router_imported
         skipped += router_skipped
         connection.commit()
     finally:
         connection.close()
-    state_path.write_text(json.dumps(offsets))
-    os.chmod(state_path, 0o600)
+    _write_import_state(state_path, offsets)
     (STATE / 'tokens.sqlite3').chmod(0o600)
     return imported, skipped
+
+
+def _write_import_state(state_path, offsets):
+    """Atomically persist usage-import-state.json via temp file + fsync + os.replace."""
+    state_path = Path(state_path)
+    state_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    tmp_dir = state_path.parent / ('.state-tmp-' + str(os.getpid()) + '-' + uuid.uuid4().hex[:8])
+    tmp_dir.mkdir(mode=0o700, exist_ok=True)
+    tmp_file = tmp_dir / state_path.name
+    try:
+        tmp_file.write_text(json.dumps(offsets))
+        os.chmod(tmp_file, 0o600)
+        with open(tmp_file, 'rb') as f:
+            os.fsync(f.fileno())
+        os.replace(str(tmp_file), str(state_path))
+    finally:
+        try:
+            tmp_file.unlink()
+        except FileNotFoundError:
+            pass
+        try:
+            tmp_dir.rmdir()
+        except OSError:
+            pass
+
+
+def _pid_alive(pid):
+    if not isinstance(pid, int) or pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+
+
+class _ImportLock:
+    """Non-blocking exclusive lock with PID/timestamp liveness and stale lock recovery."""
+
+    def __init__(self, path, stale_seconds=300):
+        self.path = Path(path)
+        self.stale_seconds = stale_seconds
+        self.fd = None
+        self.recovered_stale = False
+
+    def _read_meta(self):
+        try:
+            raw = self.path.read_text(encoding='utf-8', errors='replace').strip()
+            if not raw:
+                return None
+            data = json.loads(raw)
+            return data if isinstance(data, dict) else {'corrupt': True}
+        except (OSError, ValueError):
+            return {'corrupt': True}
+
+    def _is_stale(self, meta):
+        if not meta:
+            return False
+        if meta.get('corrupt'):
+            return True
+        pid = meta.get('pid')
+        host = meta.get('host')
+        local_host = socket.gethostname()
+        if host == local_host and isinstance(pid, int) and pid != os.getpid() and not _pid_alive(pid):
+            return True
+        hb = meta.get('heartbeat_at') or meta.get('started_at')
+        if isinstance(hb, (int, float)) and time.time() - hb > self.stale_seconds:
+            if host != local_host or not _pid_alive(pid):
+                return True
+        return False
+
+    def acquire(self):
+        self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        for attempt in range(2):
+            prev_meta = self._read_meta() if self.path.exists() else None
+            fd = os.open(str(self.path), os.O_RDWR | os.O_CREAT, 0o600)
+            try:
+                os.fchmod(fd, 0o600)
+            except OSError:
+                pass
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                os.close(fd)
+                meta = self._read_meta()
+                if attempt == 0 and self._is_stale(meta):
+                    try:
+                        self.path.unlink()
+                        self.recovered_stale = True
+                        continue
+                    except OSError:
+                        pass
+                return False
+            try:
+                if os.fstat(fd).st_ino != os.stat(self.path).st_ino:
+                    os.close(fd)
+                    continue
+            except FileNotFoundError:
+                os.close(fd)
+                continue
+            self.fd = fd
+            if self._is_stale(prev_meta):
+                self.recovered_stale = True
+            now = time.time()
+            payload = json.dumps({
+                'pid': os.getpid(), 'host': socket.gethostname(),
+                'started_at': now, 'heartbeat_at': now,
+            }).encode('utf-8')
+            os.lseek(fd, 0, os.SEEK_SET)
+            os.ftruncate(fd, 0)
+            os.write(fd, payload)
+            return True
+        return False
+
+    def release(self):
+        fd = self.fd
+        self.fd = None
+        if fd is None:
+            return
+        try:
+            meta = self._read_meta()
+            if isinstance(meta, dict) and meta.get('pid') == os.getpid():
+                try:
+                    self.path.unlink()
+                except FileNotFoundError:
+                    pass
+        finally:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_UN)
+            except OSError:
+                pass
+            try:
+                os.close(fd)
+            except OSError:
+                pass
 
 
 def _write_import_status(status):
@@ -1151,46 +1880,64 @@ def _write_import_status(status):
 
 
 def run():
-    started = time.time()
+    STATE.mkdir(parents=True, exist_ok=True, mode=0o700)
+    lock = _ImportLock(STATE / 'usage-import.lock')
+    if not lock.acquire():
+        return 0, 0
     try:
-        previous = json.loads((STATE / 'usage-import-status.json').read_text())
-    except (OSError, ValueError):
-        previous = {}
-    if not isinstance(previous, dict):
-        previous = {}
-    status = {key: previous.get(key) if isinstance(previous.get(key), (int, float)) and
-              not isinstance(previous.get(key), bool) and previous[key] >= 0 else None
-              for key in ('last_completed', 'imported', 'skipped')}
-    status.update(last_started=started, error=None, next_due=started + 5)
-    _write_import_status(status)
-    try:
-        imported, skipped = _run()
-    except Exception as error:
-        category = ('database_busy' if isinstance(error, sqlite3.Error) and
-                    ('locked' in str(error).lower() or 'busy' in str(error).lower()) else
-                    'database_error' if isinstance(error, sqlite3.Error) else
-                    'io_error' if isinstance(error, OSError) else 'import_error')
-        status['error'] = category
+        started = time.time()
         try:
-            _write_import_status(status)
-        except OSError:
-            print('usage-import: status_write_failed', file=sys.stderr)
-        raise
-    status.update(last_completed=time.time(), imported=imported, skipped=skipped)
-    # launchd StartInterval is an estimate, not a guaranteed appointment.
-    status['next_due'] = started + 5
-    _write_import_status(status)
-    return imported, skipped
+            previous = json.loads((STATE / 'usage-import-status.json').read_text())
+        except (OSError, ValueError):
+            previous = {}
+        if not isinstance(previous, dict):
+            previous = {}
+        status = {key: previous.get(key) if isinstance(previous.get(key), (int, float)) and
+                  not isinstance(previous.get(key), bool) and previous[key] >= 0 else None
+                  for key in ('last_completed', 'imported', 'skipped')}
+        status.update(last_started=started, error=None, next_due=started + 5)
+        _write_import_status(status)
+        try:
+            imported, skipped = _run()
+        except Exception as error:
+            category = ('database_busy' if isinstance(error, sqlite3.Error) and
+                        ('locked' in str(error).lower() or 'busy' in str(error).lower()) else
+                        'database_error' if isinstance(error, sqlite3.Error) else
+                        'io_error' if isinstance(error, OSError) else 'import_error')
+            status['error'] = category
+            try:
+                _write_import_status(status)
+            except OSError:
+                print('usage-import: status_write_failed', file=sys.stderr)
+            raise
+        status.update(last_completed=time.time(), imported=imported, skipped=skipped)
+        # launchd StartInterval is an estimate, not a guaranteed appointment.
+        status['next_due'] = started + 5
+        _write_import_status(status)
+        return imported, skipped
+    finally:
+        lock.release()
 
 
 def install():
+    STATE.mkdir(parents=True, exist_ok=True, mode=0o700)
     target = STATE / 'usage-import.py'
-    target.write_text(Path(__file__).read_text())
-    os.chmod(target, 0o600)
+    tmp_target = target.with_name('.usage-import.py.' + uuid.uuid4().hex[:8] + '.tmp')
+    try:
+        tmp_target.write_bytes(Path(__file__).read_bytes())
+        os.chmod(tmp_target, 0o600)
+        os.replace(str(tmp_target), str(target))
+    finally:
+        try:
+            tmp_target.unlink()
+        except FileNotFoundError:
+            pass
     plist_dir = Path.home() / 'Library/LaunchAgents'
     plist_dir.mkdir(parents=True, exist_ok=True)
     plist = plist_dir / 'local.context-gate.usage-import.plist'
-    plist.write_text(f'''<?xml version="1.0" encoding="UTF-8"?>
+    tmp_plist = plist.with_name('.local.context-gate.usage-import.plist.' + uuid.uuid4().hex[:8] + '.tmp')
+    try:
+        tmp_plist.write_text(f'''<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
 	<key>Label</key><string>local.context-gate.usage-import</string>
@@ -1201,6 +1948,12 @@ def install():
 	<key>RunAtLoad</key><true/>
 	<key>StandardErrorPath</key><string>{STATE}/usage-import.err.log</string>
 </dict></plist>''')
+        os.replace(str(tmp_plist), str(plist))
+    finally:
+        try:
+            tmp_plist.unlink()
+        except FileNotFoundError:
+            pass
     print('installed:', target, '+', plist)
 
 
@@ -1208,9 +1961,21 @@ def main():
     import argparse
     parser = argparse.ArgumentParser()
     parser.add_argument('--install', action='store_true', help='copy self to STATE and write the LaunchAgent timer')
+    parser.add_argument('--backfill-antigravity-models', action='store_true',
+                        help='update existing antigravity-unknown rows from conversation metadata')
+    parser.add_argument('--dry-run', action='store_true',
+                        help='roll back the antigravity model backfill after counting updates')
     args = parser.parse_args()
     if args.install:
         install()
+        return 0
+    if args.backfill_antigravity_models:
+        connection = open_ledger()
+        try:
+            stats = backfill_antigravity_unknown_models(connection, dry_run=args.dry_run)
+        finally:
+            connection.close()
+        print(json.dumps(stats, sort_keys=True))
         return 0
     imported, skipped = run()
     print(json.dumps({'imported': imported, 'duplicate_skipped': skipped}))

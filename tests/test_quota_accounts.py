@@ -243,10 +243,10 @@ class QuotaAccountTests(unittest.TestCase):
             self.assertIn(label, quota_ui.JS)
             self.assertIn(label, quota_ui.EN)
         self.assertNotIn("T('暂无本地用量记录')", quota_ui.JS)
-        note = '额度按检查更新，用量记录约每 5 秒更新；金额是估算，不代表订阅扣费。'
+        note = '额度按检查更新，用量约每 5 秒更新，金额为估算。'
         self.assertIn(note, quota_ui.HTML)
-        self.assertIn('every 5 seconds', quota_ui.EN[note])
-        self.assertIn('not subscription charges', quota_ui.EN[note])
+        self.assertIn('every ~5s', quota_ui.EN[note])
+        self.assertIn('costs are estimates', quota_ui.EN[note])
 
     def test_import_does_not_backfill_unattributed_history(self):
         self.add_row('old1','codex',None,NOW-90*86400)

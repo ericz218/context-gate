@@ -2,11 +2,26 @@
 """Market price rules for the console. USD per 1M tokens; estimates, not billing."""
 import json
 import os
+import re
 from pathlib import Path
 
 STATE = Path(os.environ.get('CONTEXT_GATE_STATE', '~/.local/state/context-gate')).expanduser()
 CONFIG_NAME = 'prices.json'
 ROUTER_FREE_PRICE = {'match':'local-model-router-free','input':0.0,'output':0.0,'cache_read':0.0,'cache_write':0.0}
+_EFFORT_SUFFIX_RE = re.compile(r'(?:-(?:thinking|low|mid|medium|high|xhigh|max))+$')
+_DISPLAY_LABEL_RE = re.compile(r'^\s*([A-Za-z][A-Za-z0-9 .-]*?[A-Za-z0-9])\s*\(\s*(thinking|low|mid|medium|high|xhigh|max)\s*\)\s*$', re.I)
+_SPEED_SUFFIX_RE = re.compile(r'^(.+?)-(?:thinking|low|mid|medium|high|xhigh|max)(?:-(?:thinking|low|mid|medium|high|xhigh|max))*-(fast|priority|lightning)$')
+
+
+def display_label_identity(model):
+    """'Gemini 4 Neon (High)' -> ('gemini-4-neon', 'high'); None when not a display label."""
+    m = _DISPLAY_LABEL_RE.match(str(model or ''))
+    if not m: return None
+    slug = re.sub(r'\s+', '-', m.group(1).strip().lower())
+    if slug.startswith('claude-'): slug = slug.replace('.', '-')
+    return slug, m.group(2).lower()
+
+
 # Cost display modes (console toggle, persisted in MODE_NAME):
 #  - 'actual':   what the owner pays today; free tiers, free keys, local
 #                deploys and every Local Model Router request count as $0.
@@ -46,22 +61,60 @@ DEFAULT_RULES = [
      'source': 'https://ai.google.dev/gemini-api/docs/pricing#gemini-3.8-flash', 'verified_at': '2026-10-31'},
     # Gemini 4 Argon (Google official pricing page, checked 2026-11-03):
     # $2/$10, implicit-cache read $0.10 through 2026-11-30; doubles to
-    # $4/$20, cache read $0.20 from 2026-12-01. Exact-model match (after the
-    # console strips effort suffixes, so '-high' variants share this price).
+    # $4/$20, cache read $0.20 from 2026-12-01. Antigravity '-tiered'/'-trial'
+    # route variants reuse the base model's verified official rates; they are
+    # routing aliases, not newly priced tiers.
     {'match': 'gemini-4-argon', 'input': 2, 'output': 10, 'cache_read': 0.1, 'cache_write': 2,
      # Antigravity's own model list names 'gemini-pro-orchestrator-g1-pro'
      # "Orchestrator (Argon)", so it bills as Argon.
-     'model_ids': ['gemini-4-argon', 'gemini-argon', 'gemini-pro-orchestrator-g1-pro'],
+     # The same table names 'gemini-pro-orchestrator-argon' "Orchestrator (Argon)".
+     'model_ids': ['gemini-4-argon', 'gemini-argon', 'gemini-pro-orchestrator-g1-pro', 'gemini-pro-orchestrator-argon', 'gemini-4-argon-tiered', 'gemini-4-argon-trial'],
      'effective_until': '2026-11-30', 'next_input': 4, 'next_output': 20, 'next_cache_read': 0.2,
      'source': 'https://ai.google.dev/gemini-api/docs/pricing#gemini-4-argon', 'verified_at': '2026-11-03'},
+    # Gemini 4 Carbon (Google official pricing page, checked 2026-11-17):
+    # $2/$10, implicit-cache read $0.10 through 2026-11-30; doubles to
+    # $4/$20, cache read $0.20 from 2026-12-01. Flat across context lengths;
+    # implicit caching only, so cache_write = input.
+    {'match': 'gemini-4-carbon', 'input': 2, 'output': 10, 'cache_read': 0.1, 'cache_write': 2,
+     # Antigravity's model table names 'gemini-pro-orchestrator' "Orchestrator (Carbon)".
+     'model_ids': ['gemini-4-carbon', 'gemini-carbon', 'gemini-pro-orchestrator', 'gemini-4-carbon-tiered', 'gemini-4-carbon-trial'],
+     'effective_until': '2026-11-30', 'next_input': 4, 'next_output': 20, 'next_cache_read': 0.2, 'next_cache_write': 4,
+     'source': 'https://ai.google.dev/gemini-api/docs/pricing#gemini-4-carbon',
+     'source_name': 'Google', 'price_basis': 'vendor', 'verified_at': '2026-11-17'},
     # Gemini 4 Hydrogen (Google official pricing page, checked 2026-11-15):
     # flat $1.50/$7.50, implicit-cache read $0.075; no long-context tier and
     # no dated price change. Implicit caching only, so cache_write = input.
     {'match': 'gemini-4-hydrogen', 'input': 1.5, 'output': 7.5, 'cache_read': 0.075, 'cache_write': 1.5,
      # Owner confirmed 2026-11-15: Antigravity's 'gemini-flash-worker-agy'
      # runs on Hydrogen, so it bills as Hydrogen.
-     'model_ids': ['gemini-4-hydrogen', 'gemini-hydrogen', 'gemini-flash-worker-agy'],
+     'model_ids': ['gemini-4-hydrogen', 'gemini-hydrogen', 'gemini-flash-worker-agy', 'gemini-4-hydrogen-tiered', 'gemini-4-hydrogen-trial'],
      'source': 'https://aistudio.google.com/docs/pricing#gemini-4-hydrogen', 'verified_at': '2026-11-15'},
+    # Gemini 4 Neon (Google official pricing page, checked 2026-11-18):
+    # flat $3/$15, implicit-cache read $0.15; no long-context tier and no
+    # dated price change. Implicit caching only, so cache_write = input.
+    {'match': 'gemini-4-neon', 'input': 3, 'output': 15, 'cache_read': 0.15, 'cache_write': 3,
+     # Antigravity's model table names 'gemini-pro-orchestrator-neon' "Orchestrator (Neon)".
+     'model_ids': ['gemini-4-neon', 'gemini-neon', 'gemini-pro-orchestrator-neon', 'gemini-4-neon-tiered', 'gemini-4-neon-trial'],
+     'source': 'https://ai.google.dev/gemini-api/docs/pricing#gemini-4-neon',
+     'source_name': 'Google', 'price_basis': 'vendor', 'verified_at': '2026-11-18'},
+    # GPT-6.2 Astra standard rates (OpenAI official pricing page, checked 2026-11-17):
+    # $8/$40, cached input $0.40, cache write $10 up to 272k input tokens;
+    # above 272k input and cache double and output rises 1.5x.
+    {'match': 'gpt-6.2-astra',
+     'model_ids': ['gpt-6.2-astra', 'gpt-6-2-astra'],
+     'input': 8, 'output': 40, 'cache_read': 0.4, 'cache_write': 10,
+     'long_context_threshold': 272000, 'long_input_multiplier': 2, 'long_output_multiplier': 1.5,
+     'source': 'https://developers.openai.com/api/docs/pricing',
+     'source_name': 'OpenAI', 'price_basis': 'vendor', 'verified_at': '2026-11-17'},
+    # GPT-6.2 Sol standard rates (OpenAI official pricing page, checked 2026-11-18):
+    # $2/$10, cached input $0.10, cache write $2.50 up to 272k input tokens;
+    # above 272k input and cache double and output rises 1.5x.
+    {'match': 'gpt-6.2-sol',
+     'model_ids': ['gpt-6.2-sol', 'gpt-6-2-sol'],
+     'input': 2, 'output': 10, 'cache_read': 0.1, 'cache_write': 2.5,
+     'long_context_threshold': 272000, 'long_input_multiplier': 2, 'long_output_multiplier': 1.5,
+     'source': 'https://developers.openai.com/api/docs/pricing',
+     'source_name': 'OpenAI', 'price_basis': 'vendor', 'verified_at': '2026-11-18'},
     # Verified 2026-10-08 against the OpenAI pricing table (standard tier).
     # gpt-6-astra is the top tier; batch/fast/ultrafast tiers are not modeled.
     {'match': 'gpt-6-astra', 'input': 10, 'output': 50, 'cache_read': 1, 'cache_write': 12.5},
@@ -75,6 +128,30 @@ DEFAULT_RULES = [
     # reviews are free (owner confirmed 2026-10-08). The old rule billed it at
     # GPT-5.6 Luna rates per the Codex changelog (2026-07-31).
     {'match': 'codex-auto-review', 'input': 0, 'output': 0, 'cache_read': 0, 'cache_write': 0, 'official_free': True},
+    # Claude Fable 5.2 (Anthropic official pricing page, checked 2026-11-19):
+    # $8/$40, cache read $0.20, 5m cache write $10 (1.25x input) across 1M context.
+    # Optional Fast Mode doubles rates ($16/$80). Precedes generic 'claude-fable-5'.
+    {'match': 'claude-fable-5-2-fast',
+     'model_ids': ['claude-fable-5-2-fast', 'claude-fable-5.2-fast'],
+     'input': 16, 'output': 80, 'cache_read': 0.4, 'cache_write': 20,
+     'source': 'https://www.anthropic.com/pricing',
+     'source_name': 'Anthropic', 'price_basis': 'vendor', 'verified_at': '2026-11-19'},
+    {'match': 'claude-fable-5-2',
+     'input': 8, 'output': 40, 'cache_read': 0.2, 'cache_write': 10,
+     'source': 'https://www.anthropic.com/pricing',
+     'source_name': 'Anthropic', 'price_basis': 'vendor', 'verified_at': '2026-11-19'},
+    {'match': 'claude-fable-5.2',
+     'input': 8, 'output': 40, 'cache_read': 0.2, 'cache_write': 10,
+     'source': 'https://www.anthropic.com/pricing',
+     'source_name': 'Anthropic', 'price_basis': 'vendor', 'verified_at': '2026-11-19'},
+    # Claude Opus 5.5 Fast Mode (Anthropic official pricing, checked 2026-12-03):
+    # doubles standard rates ($8/$40, cache read $0.40, 5m cache write $10).
+    # Precedes substring rule 'claude-opus-5-5'.
+    {'match': 'claude-opus-5-5-fast',
+     'model_ids': ['claude-opus-5-5-fast', 'claude-opus-5.5-fast'],
+     'input': 8, 'output': 40, 'cache_read': 0.4, 'cache_write': 10,
+     'source': 'https://www.anthropic.com/pricing',
+     'source_name': 'Anthropic', 'price_basis': 'vendor', 'verified_at': '2026-12-03'},
     {'match': 'claude-opus-5-5', 'input': 4, 'output': 20, 'cache_read': 0.2},
     {'match': 'claude-opus-5', 'input': 5, 'output': 25, 'cache_read': 0.5},
     {'match': 'claude-opus-4', 'input': 15, 'output': 75, 'cache_read': 1.5},
@@ -140,6 +217,20 @@ OFFICIAL_RULES = [
      'price_basis': 'vendor',
      'verified_at': '2026-10-31',
      'price_note': 'contributor'},
+    # Muse app usage export carries no model name (owner choice 2026-11-25):
+    # bill it at Muse Spark 1.3 Standard list price.
+    {'match': 'muse',
+     'model_ids': ['muse'],
+     'input': 1.25,
+     'output': 4.25,
+     'cache_read': 0.15,
+     'cache_write': 1.25,
+     'source': 'https://dev.meta.ai/docs/pricing-rate-limits',
+     'source_name': 'Meta',
+     'price_basis': 'vendor',
+     'verified_at': '2026-11-25',
+     'price_note': 'Muse app, priced as muse-spark-1.3; cache reads estimated at the ledger-wide hit rate',
+     'estimate_cache': True},
     {'match': 'muse-spark-1.3',
      'model_ids': ['muse-spark-1.3', 'muse-spark-1.2', 'muse-spark-1.1'],
      'input': 1.25,
@@ -289,6 +380,69 @@ OFFICIAL_RULES = [
     # DeepSeek V3.2 (Bedrock in-region).
     {'match': 'deepseek.v3.2', 'input': 0.62, 'output': 1.85},
     {'match': 'deepseek-v3.2', 'input': 0.62, 'output': 1.85},
+    # AWS Quick desktop pool models (quick-shim -> us.anthropic.claude-*-5-5):
+    # priced at Anthropic official list rates in official-price mode; $0 in actual mode.
+    {'match': 'quick/opus-5.5',
+     'model_ids': ['quick/opus-5.5', 'quick/smart'],
+     'input': 4, 'output': 20, 'cache_read': 0.2, 'cache_write': 5,
+     'source': 'https://www.anthropic.com/pricing',
+     'source_name': 'Anthropic', 'price_basis': 'vendor', 'verified_at': '2026-11-22'},
+    {'match': 'quick/sonnet-5.5',
+     'model_ids': ['quick/sonnet-5.5', 'quick/balanced'],
+     'input': 2, 'output': 10, 'cache_read': 0.2, 'cache_write': 2.5,
+     'source': 'https://www.anthropic.com/pricing',
+     'source_name': 'Anthropic', 'price_basis': 'vendor', 'verified_at': '2026-11-22'},
+    {'match': 'quick/haiku-5.5',
+     'model_ids': ['quick/haiku-5.5', 'quick/fast'],
+     'input': 0.1, 'output': 0.5, 'cache_read': 0.01, 'cache_write': 0.125,
+     'source': 'https://www.anthropic.com/pricing',
+     'source_name': 'Anthropic', 'price_basis': 'vendor', 'verified_at': '2026-11-22'},
+    # Cognition SWE official prices (docs.devin.ai/desktop/models, listed as of
+    # 2026-11-09, verified 2026-12-03). 官方未列缓存写价，按 input 计。
+    # Self-serve Desktop/CLI usage is free before 2026-12-08 as a plan benefit;
+    # that subscription discount is not modelled.
+    # SWE-2.1 Ultrafast is $5/$25, cache read $0.50, with no dated price change.
+    {'match': 'swe-2-1-lightning',
+     'model_ids': ['swe-2-1-lightning', 'swe-2.1-lightning'],
+     'input': 5, 'output': 25, 'cache_read': 0.5, 'cache_write': 5,
+     'source': 'https://docs.devin.ai/desktop/models',
+     'source_name': 'Cognition', 'price_basis': 'vendor', 'verified_at': '2026-12-03',
+     'price_note': 'SWE-2.1 Ultrafast'},
+    # SWE-2.1 is $0.50/$2.50, cache read $0.05 through 2027-01-30 Pacific;
+    # afterwards the official list price is $2/$10, cache read $0.20.
+    {'match': 'swe-2-1',
+     'model_ids': ['swe-2-1', 'swe-2.1'],
+     'input': 0.5, 'output': 2.5, 'cache_read': 0.05, 'cache_write': 0.5,
+     'effective_until': '2027-01-30',
+     'next_input': 2, 'next_output': 10, 'next_cache_read': 0.2, 'next_cache_write': 2,
+     'source': 'https://docs.devin.ai/desktop/models',
+     'source_name': 'Cognition', 'price_basis': 'vendor', 'verified_at': '2026-12-03'},
+    # SWE-2 is $0.50/$2.50, cache read $0.05 through 2026-12-31 Pacific;
+    # afterwards the official list price is $3/$15, cache read $0.30.
+    {'match': 'swe-2',
+     'model_ids': ['swe-2', 'swe-2-lightning'],
+     'input': 0.5, 'output': 2.5, 'cache_read': 0.05, 'cache_write': 0.5,
+     'effective_until': '2026-12-31',
+     'next_input': 3, 'next_output': 15, 'next_cache_read': 0.3, 'next_cache_write': 3,
+     'source': 'https://docs.devin.ai/desktop/models',
+     'source_name': 'Cognition', 'price_basis': 'vendor', 'verified_at': '2026-12-03',
+     'price_note': 'swe-2-lightning is a speed tier without its own official price; priced as SWE-2'},
+    # Tencent Cloud TokenHub official list (Singapore region, updated 2026-12-02):
+    # Hy3 (API parameter hy3, Hunyuan 3) is $0.132/$0.528, cache read $0.033.
+    {'match': 'hunyuan3',
+     'model_ids': ['hunyuan3', 'hunyuan-3', 'hy3', 'hunyuan-hy3'],
+     'input': 0.132, 'output': 0.528, 'cache_read': 0.033, 'cache_write': 0.132,
+     'source': 'https://www.tencentcloud.com/document/product/1300/78937',
+     'source_name': 'Tencent Cloud', 'price_basis': 'vendor', 'verified_at': '2026-12-03',
+     'price_note': 'Hy3, Singapore list'},
+    # Meituan LongCat 2.5 official limited-time discounted pay-as-you-go price:
+    # $0.30/$1.20, cache read $0.006; the standard price is published only in CNY.
+    {'match': 'longcat-2.5',
+     'model_ids': ['longcat-2.5'],
+     'input': 0.3, 'output': 1.2, 'cache_read': 0.006, 'cache_write': 0.3,
+     'source': 'https://longcat.com/platform/docs/pricing/longcat-2.5',
+     'source_name': 'Meituan LongCat', 'price_basis': 'vendor', 'verified_at': '2026-12-03',
+     'price_note': 'limited-time discounted pay-as-you-go'},
 ]
 
 
@@ -400,26 +554,63 @@ def price_for(model, rules=None, state_dir=STATE, platform=None, mode=MODE_ACTUA
         return ROUTER_FREE_PRICE
     if rules is None:
         rules = load_rules(state_dir, mode)
-    name = str(model or '').lower()
-    identity = name.rsplit('/', 1)[-1]
-    if identity.endswith(':free'): identity = identity[:-len(':free')]
+    label = display_label_identity(model)
+    name = label[0] if label else str(model or '').lower()
+    full_id = name[:-len(':free')] if name.endswith(':free') else name
+    identity = full_id.rsplit('/', 1)[-1]
+    base_full_id = _EFFORT_SUFFIX_RE.sub('', full_id)
+    base_identity = _EFFORT_SUFFIX_RE.sub('', identity)
+    speed_match = _SPEED_SUFFIX_RE.match(identity)
+    speed_identity = speed_match.group(1) + '-' + speed_match.group(2) if speed_match else None
+    speed_full_match = _SPEED_SUFFIX_RE.match(full_id)
+    speed_full_id = speed_full_match.group(1) + '-' + speed_full_match.group(2) if speed_full_match else None
     if isinstance(rules, dict):
         return rules.get(name)
     for rule in rules:
         if rule.get('model_ids') is not None:
-            if identity in rule['model_ids']: return rule
+            ids = rule['model_ids']
+            if (identity in ids or full_id in ids or base_identity in ids or base_full_id in ids
+                    or (speed_identity is not None and speed_identity in ids)
+                    or (speed_full_id is not None and speed_full_id in ids)):
+                return rule
             continue
         if rule.get('exact_model'):
-            import re
-            canonical=re.sub(r'(?:-(?:thinking|low|mid|medium|high|xhigh|max))+$','',name)
-            if canonical!=rule['match'].lower():continue
+            if _EFFORT_SUFFIX_RE.sub('', name) != rule['match'].lower():
+                continue
         if rule['match'].lower() in name:
             return rule
     return None
 
 
-def row_cost(model, input_tokens, output_tokens, cached_tokens, rules=None, state_dir=STATE, cache_creation=None, platform=None, rule=None, mode=MODE_ACTUAL, at=None):
-    """USD cost of one measured row, or None when the model has no price.
+_CACHE_RATE = {}
+
+
+def overall_cache_rate(state_dir=STATE, ttl=600):
+    """Ledger-wide cache-read share of input, over rows that report cache data.
+    Used only to estimate cache reads for sources that export none (Muse)."""
+    import sqlite3, time
+    key = str(state_dir)
+    hit = _CACHE_RATE.get(key)
+    if hit and time.monotonic() - hit[1] < ttl:
+        return hit[0]
+    rate = 0.0
+    try:
+        db = sqlite3.connect('file:' + str(Path(state_dir) / 'tokens.sqlite3') + '?mode=ro', uri=True, timeout=2)
+        try:
+            total, cached = db.execute(
+                "SELECT SUM(actual_input), SUM(cached) FROM turns WHERE cached IS NOT NULL "
+                "AND actual_input > 0 AND platform != 'muse'").fetchone()
+        finally:
+            db.close()
+        if total: rate = max(0.0, min(1.0, (cached or 0) / total))
+    except Exception:
+        rate = hit[0] if hit else 0.0
+    _CACHE_RATE[key] = (rate, time.monotonic())
+    return rate
+
+
+def row_cost_breakdown(model, input_tokens, output_tokens, cached_tokens, rules=None, state_dir=STATE, cache_creation=None, platform=None, rule=None, mode=MODE_ACTUAL, at=None):
+    """Return `(actual_cost, no_cache_cost, cache_saved)` in USD, or None when unpriced.
 
     input_tokens counts every billed input token INCLUDING cache-read and
     cache-creation tokens (the ledger convention for every platform); those
@@ -431,24 +622,40 @@ def row_cost(model, input_tokens, output_tokens, cached_tokens, rules=None, stat
         rule = price_for(model, rules, state_dir, platform=platform, mode=mode)
     if rule is None:
         return None
-    rule = dict(rule)
-    if rule.get('effective_until') and at is not None:
-        import datetime
-        try: day = datetime.datetime.fromtimestamp(float(at), datetime.timezone.utc).date().isoformat()
-        except (ValueError, TypeError, OverflowError, OSError): day = None
-        if day and day > rule['effective_until']:
-            for name in ('input', 'output', 'cache_read'):
-                if 'next_' + name in rule: rule[name] = rule['next_' + name]
-    if rule.get('long_context_threshold') and (input_tokens or 0) > rule['long_context_threshold']:
-        for name in ('input', 'cache_read', 'cache_write'): rule[name] *= rule.get('long_input_multiplier', 1)
-        rule['output'] *= rule.get('long_output_multiplier', 1)
-    cached = min(cached_tokens or 0, input_tokens or 0)
-    creation = min(cache_creation or 0, (input_tokens or 0) - cached)
-    plain = (input_tokens or 0) - cached - creation
-    return (round(plain / 1e6 * rule['input']
-                  + creation / 1e6 * rule['cache_write']
-                  + cached / 1e6 * rule['cache_read']
-                  + (output_tokens or 0) / 1e6 * rule['output'], 6))
+    if (rule.get('effective_until') and at is not None) or (
+            rule.get('long_context_threshold') and (input_tokens or 0) > rule['long_context_threshold']):
+        rule = dict(rule)
+        if rule.get('effective_until') and at is not None:
+            import datetime
+            try: day = datetime.datetime.fromtimestamp(float(at), datetime.timezone.utc).date().isoformat()
+            except (ValueError, TypeError, OverflowError, OSError): day = None
+            if day and day > rule['effective_until']:
+                for name in ('input', 'output', 'cache_read', 'cache_write'):
+                    if 'next_' + name in rule: rule[name] = rule['next_' + name]
+        if rule.get('long_context_threshold') and (input_tokens or 0) > rule['long_context_threshold']:
+            for name in ('input', 'cache_read', 'cache_write'): rule[name] *= rule.get('long_input_multiplier', 1)
+            rule['output'] *= rule.get('long_output_multiplier', 1)
+    total_input = input_tokens or 0
+    total_output = output_tokens or 0
+    if rule.get('estimate_cache') and not cached_tokens:
+        cached_tokens = round(total_input * overall_cache_rate(state_dir))
+    cached = min(cached_tokens or 0, total_input)
+    creation = min(cache_creation or 0, total_input - cached)
+    plain = total_input - cached - creation
+    actual = round(plain / 1e6 * rule['input']
+                   + creation / 1e6 * rule['cache_write']
+                   + cached / 1e6 * rule['cache_read']
+                   + total_output / 1e6 * rule['output'], 6)
+    no_cache = round(total_input / 1e6 * rule['input'] + total_output / 1e6 * rule['output'], 6)
+    return actual, no_cache, round(no_cache - actual, 6)
+
+
+def row_cost(model, input_tokens, output_tokens, cached_tokens, rules=None, state_dir=STATE, cache_creation=None, platform=None, rule=None, mode=MODE_ACTUAL, at=None):
+    """USD cost of one measured row, or None when the model has no price."""
+    breakdown = row_cost_breakdown(
+        model, input_tokens, output_tokens, cached_tokens, rules=rules, state_dir=state_dir,
+        cache_creation=cache_creation, platform=platform, rule=rule, mode=mode, at=at)
+    return None if breakdown is None else breakdown[0]
 
 
 def ensure_config(state_dir=STATE):

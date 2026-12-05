@@ -63,7 +63,7 @@ HTML = r'''
 <div class="git-summary" id="git-summary"></div>
 <input id="git-repo" class="git-search" type="search" placeholder="找一个项目…" aria-label="搜索项目">
 <div id="git-repos"></div>
-<p class="git-footer">打开开关后，每 5 分钟自动检查一次：你在这台电脑改的内容会保存到 GitHub，GitHub 上的新内容也会取回来。没有变化就什么都不做。</p>
+<p class="git-footer">开启后每 5 分钟自动双向同步 GitHub，无变化不操作。</p>
 <details class="git-history"><summary>最近发生了什么</summary><div id="git-events"></div></details>
 </section>
 '''
@@ -117,7 +117,7 @@ function renderGit(){const d=gitData;if(!d)return;const s=d.summary||{};$('git-d
  const labels={push:'已保存到 GitHub',pull:'已取回 GitHub 上的新内容',merge:'已合并两边修改',commit:'已在这台电脑保存，等待上传',resolved:'已恢复正常',warning:'需要留意',conflict:'出问题了',blocked:'出问题了',error:'出问题了'};
  reconcile($('git-events'),events.map(e=>{const bad=['error','blocked','conflict'].includes(e.kind);
   return '<div class="git-ev"><div><b>'+esc(e.repo)+'</b> · '+esc(T(labels[e.kind]||'需要留意'))+(bad?'<div class="git-msg">'+esc(gitFriendly(e.message))+'</div>':'')+'</div><time class="git-event-time">'+esc(gitTime(e.at))+'</time></div>';
- }).join('')||'<div class="git-empty">'+T('最近没有文件传输。没有改动时不会重复上传或下载。')+'</div>');}
+ }).join('')||'<div class="git-empty">'+T('最近没有文件传输。')+'</div>');}
 $('git-page')?.addEventListener('toggle',e=>{const k=e.target.dataset&&e.target.dataset.gitOpen;if(k)gitOpen[k]=e.target.open;},true);
 $('git-repos')?.addEventListener('change',async e=>{const c=e.target.closest('[data-git-toggle]');if(!c)return;c.disabled=true;try{const d=await centerApi('git-sync/toggle',{name:c.dataset.gitToggle,on:c.checked});gitNote(T(d.message||''));await loadGit(true);}catch(err){c.checked=!c.checked;gitNote(err.message);}finally{c.disabled=false;}});
 $('git-repos')?.addEventListener('click',async e=>{const a=e.target.closest('[data-git-act]');if(!a)return;a.disabled=true;try{const d=await centerApi('git-sync/'+a.dataset.gitAct,{name:a.dataset.gitName});gitNote(T(d.message||''));if(a.dataset.gitAct==='retry')setTimeout(()=>loadGit(true),60000);await loadGit(true);}catch(err){gitNote(err.message);}finally{a.disabled=false;}});
@@ -130,7 +130,7 @@ EN.update({'自动同步 开':'Auto sync on','自动同步 关':'Auto sync off',
  '个项目在自动同步':'projects auto-syncing','个需要处理':'need attention','都正常':'all fine',
  '别人的项目（只下载）':"Others' projects (download only)",'备份副本':'Backup copies','没连 GitHub':'Not on GitHub',
  '别人公开的项目，一般不用开自动同步':"Other people's public projects; usually no need to auto sync",'外接硬盘或重复的拷贝，一般不用开自动同步':'Copies on external drives or duplicates; usually no need to auto sync','这些文件夹还没有对应的 GitHub 项目':'These folders have no GitHub project yet',
- '已保存到 GitHub':'Saved to GitHub','已取回 GitHub 上的新内容':'Fetched new content from GitHub','已恢复正常':'Back to normal','打开开关后，每 5 分钟自动检查一次：你在这台电脑改的内容会保存到 GitHub，GitHub 上的新内容也会取回来。没有变化就什么都不做。':'With the switch on, it checks every 5 minutes: edits on this computer are saved to GitHub and new content on GitHub is brought back. Nothing happens if nothing changed.'})
+ '已保存到 GitHub':'Saved to GitHub','已取回 GitHub 上的新内容':'Fetched new content from GitHub','已恢复正常':'Back to normal','开启后每 5 分钟自动双向同步 GitHub，无变化不操作。':'Auto-syncs both ways with GitHub every 5 minutes when on; skips if unchanged.'})
 
 EN.update({
  '同步':'Sync','没连接 GitHub':'Not connected to GitHub','未开启：只取回 GitHub 上的版本信息，不改本机文件':'Off: only fetches version info from GitHub; local files are not changed',

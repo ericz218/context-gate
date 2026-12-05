@@ -49,9 +49,10 @@ class OfficialPriceRuleTests(unittest.TestCase):
         self.assertEqual(self.price('us.anthropic.claude-fable-5-1', 'official')['input'], 10)
 
     def test_models_without_official_price_stay_unpriced_never_zero(self):
-        for model in ('gemini-pro', 'gemini-flash', 'gemini-flash-lite',
-                      'qwen14b', 'qwen2.5-coder:7b', 'Hunyuan3', 'Longcat-2.5',
-                      'MiniCPM5-2B', 'probe-mantle-gpt'):
+        for model in ('gemini-web/gemini-flash', 'gemini-pro', 'gemini-flash', 'gemini-flash-lite',
+                      'qwen14b', 'qwen2.5-coder:7b', 'MiniCPM5-2B', 'probe-mantle-gpt', 'compactor',
+                      'swe-2-flash-medium', 'deepai-cyber', 'glyph-cluster', 'antigravity-unknown',
+                      'gpt-flash', 'qwen2.5-coder:14b', 'x'):
             with self.subTest(model=model):
                 self.assertIsNone(self.price(model, 'official', 'router'))
                 self.assertIsNone(prices.row_cost(model, 1000, 10, 0, state_dir=self.tmp,

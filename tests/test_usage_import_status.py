@@ -21,7 +21,7 @@ class Regressions(unittest.TestCase):
  def test_status_is_fresh_success_with_no_account_or_tokens(self):
   with tempfile.TemporaryDirectory() as tmp:
    state=Path(tmp)
-   with patch.multiple(imp,STATE=state,CLAUDE_PROJECTS=state/'missing-claude',CODEX_SESSIONS=state/'missing-codex',ZCODE_DB=state/'missing-zcode',ROUTER_DB=state/'missing-router',ANTIGRAVITY_ROOTS=(state/'missing-antigravity',),DEEPAI_PI_ROOT=state/'missing-deepai-pi',DEEPAI_PROVIDER_LOGS=state/'missing-deepai-logs'),patch.object(imp,'claude_account',return_value=None),patch.object(imp,'codex_account',return_value=None):
+   with patch.multiple(imp,STATE=state,CLAUDE_PROJECTS=state/'missing-claude',CODEX_SESSIONS=state/'missing-codex',ZCODE_DB=state/'missing-zcode',ROUTER_DB=state/'missing-router',ANTIGRAVITY_ROOTS=(state/'missing-antigravity',),DEEPAI_PI_ROOT=state/'missing-deepai-pi',DEEPAI_PROVIDER_LOGS=state/'missing-deepai-logs',DEVIN_DB=state/'missing-devin.db',DEVIN_CACHE_DIR=state/'missing-devin-cache',MUSE_USAGE=state/'missing-muse.jsonl'),patch.object(imp,'claude_account',return_value=None),patch.object(imp,'codex_account',return_value=None),patch.object(imp,'devin_account',return_value=None):
     self.assertEqual(imp.run(),(0,0))
    d=json.loads((state/'usage-import-status.json').read_text())
    self.assertGreater(d['last_completed'],0);self.assertEqual(d['imported'],0)
@@ -49,7 +49,7 @@ class Regressions(unittest.TestCase):
    def write(path,*args,**kw):
     if path.name=='usage-import-state.json':raise OSError('marker fail')
     return orig(path,*args,**kw)
-   with patch.multiple(imp,STATE=state,CLAUDE_PROJECTS=state/'missing-claude',CODEX_SESSIONS=state/'missing-codex',ZCODE_DB=state/'missing-zcode',ROUTER_DB=state/'missing-router',ANTIGRAVITY_ROOTS=(state/'missing-antigravity',),DEEPAI_PI_ROOT=state/'missing-deepai-pi',DEEPAI_PROVIDER_LOGS=state/'missing-deepai-logs'),patch.object(imp,'claude_account',return_value=None),patch.object(imp,'codex_account',return_value=None),patch.object(Path,'write_text',write):
+   with patch.multiple(imp,STATE=state,CLAUDE_PROJECTS=state/'missing-claude',CODEX_SESSIONS=state/'missing-codex',ZCODE_DB=state/'missing-zcode',ROUTER_DB=state/'missing-router',ANTIGRAVITY_ROOTS=(state/'missing-antigravity',),DEEPAI_PI_ROOT=state/'missing-deepai-pi',DEEPAI_PROVIDER_LOGS=state/'missing-deepai-logs',DEVIN_DB=state/'missing-devin.db',DEVIN_CACHE_DIR=state/'missing-devin-cache',MUSE_USAGE=state/'missing-muse.jsonl'),patch.object(imp,'claude_account',return_value=None),patch.object(imp,'codex_account',return_value=None),patch.object(imp,'devin_account',return_value=None),patch.object(Path,'write_text',write):
     with self.assertRaises(OSError):imp.run()
    d=json.loads((state/'usage-import-status.json').read_text());self.assertEqual(d['error'],'io_error');self.assertIsNone(d['last_completed'])
  def test_failure_exposes_safe_category_and_propagates(self):

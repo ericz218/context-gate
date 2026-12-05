@@ -121,6 +121,10 @@ def save(record_id, platform, metrics, sent, usage=None, state_dir=STATE, exit_c
         for name, kind in (('jev_actual_input', 'INTEGER'), ('jev_actual_output', 'INTEGER'), ('model', 'TEXT'), ('cache_creation', 'INTEGER'), ('duration_ms', 'REAL')):
             if name not in cols:
                 connection.execute('ALTER TABLE turns ADD COLUMN '+name+' '+kind)
+        connection.execute('CREATE INDEX IF NOT EXISTS idx_turns_at ON turns(at)')
+        connection.execute('CREATE INDEX IF NOT EXISTS idx_turns_plat_at ON turns(platform, at)')
+        if 'account' in cols:
+            connection.execute('CREATE INDEX IF NOT EXISTS idx_turns_plat_acct_at ON turns(platform, account, at)')
         usage = usage or {}
         if duration_ms is None and timing is not None:
             duration_ms = timing.get('total_ms')

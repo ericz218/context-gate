@@ -121,43 +121,43 @@ CSS = r'''
 @keyframes cgModal{from{opacity:0;transform:translateY(10px) scale(.97)}to{opacity:1;transform:none}}
 @keyframes cgItem{from{opacity:0;transform:translateX(-4px)}to{opacity:1;transform:none}}
 /* KPI cards cascade in whenever their view is shown (display:none -> grid restarts CSS animations). */
-:root[data-style=prism] main .grid>.card{animation:cgRise .46s var(--ease-out) backwards;transition:transform .22s var(--ease-out),border-color .2s var(--ease),box-shadow .2s var(--ease)}
-:root[data-style=prism] main .grid>.card:nth-child(2){animation-delay:.05s}
-:root[data-style=prism] main .grid>.card:nth-child(3){animation-delay:.1s}
-:root[data-style=prism] main .grid>.card:nth-child(n+4){animation-delay:.15s}
-:root[data-style=prism] main .grid>.card:hover{transform:translateY(-2px);box-shadow:inset 0 1px 0 var(--hl),var(--lift)}
-:root[data-style=prism] main section .tile{transition:transform .22s var(--ease-out),background-color .16s var(--ease)}
-:root[data-style=prism] main section .tile:hover{transform:translateY(-2px)}
+:root[data-style=prism] main .grid>.card{animation:cgRise 200ms var(--ease-spring,cubic-bezier(0.22,1,0.36,1)) backwards;transition:transform 160ms var(--ease-spring,cubic-bezier(0.22,1,0.36,1)),border-color 140ms var(--ease),box-shadow 160ms var(--ease)}
+:root[data-style=prism] main .grid>.card:nth-child(2){animation-delay:25ms}
+:root[data-style=prism] main .grid>.card:nth-child(3){animation-delay:50ms}
+:root[data-style=prism] main .grid>.card:nth-child(n+4){animation-delay:75ms}
+:root[data-style=prism] main .grid>.card:hover{transform:translateY(-1.5px);box-shadow:inset 0 1px 0 var(--hl),var(--lift)}
+:root[data-style=prism] main section .tile{transition:transform 160ms var(--ease-spring,cubic-bezier(0.22,1,0.36,1)),background-color 120ms var(--ease)}
+:root[data-style=prism] main section .tile:hover{transform:translateY(-1.5px)}
 /* Selection indicators grow in from their anchor when the state is applied. */
-:root[data-style=prism] #sidenav .nav-item.on::before,:root[data-style=prism] :is(.dd-it.on,.group-member.on,.group-channel.on,.memory-list button.on,#import-list button[aria-pressed=true])::before{animation:cgBarY .34s var(--ease-out)}
-:root[data-style=prism] :is(.router-tabs button.on,#mw-root .mw-tabs button[aria-current=page])::after{animation:cgBarX .34s var(--ease-out)}
-:root[data-style=prism] :is(.charts button.on,.quota-seg button[aria-pressed=true],.router-chips button.on,#mw-root .mw-presets button[aria-pressed=true],#mw-modal .mw-presets button[aria-pressed=true],#mw-root .mw-seg button[aria-pressed=true],#mw-modal .mw-seg button[aria-pressed=true],#todo-page .todo-bar button[aria-pressed=true],.memory-presentation button[aria-pressed=true],.tour-lang-btn.on,.theme-choice-row button[aria-pressed=true]){animation:cgPop .34s var(--ease-out)}
+:root[data-style=prism] #sidenav .nav-item.on::before,:root[data-style=prism] :is(.dd-it.on,.group-member.on,.group-channel.on,.memory-list button.on,#import-list button[aria-pressed=true])::before{animation:cgBarY 160ms var(--ease-spring,cubic-bezier(0.22,1,0.36,1))}
+:root[data-style=prism] :is(.router-tabs button.on,#mw-root .mw-tabs button[aria-current=page])::after{animation:cgBarX 160ms var(--ease-spring,cubic-bezier(0.22,1,0.36,1))}
+:root[data-style=prism] :is(.charts button.on,.quota-seg button[aria-pressed=true],.router-chips button.on,#mw-root .mw-presets button[aria-pressed=true],#mw-modal .mw-presets button[aria-pressed=true],#mw-root .mw-seg button[aria-pressed=true],#mw-modal .mw-seg button[aria-pressed=true],#todo-page .todo-bar button[aria-pressed=true],.memory-presentation button[aria-pressed=true],.tour-lang-btn.on,.theme-choice-row button[aria-pressed=true]){animation:cgPop 180ms var(--ease-spring,cubic-bezier(0.22,1,0.36,1))}
 /* Click on a pill: the prism ring draws itself around the button once, then stays. */
 @property --cg-sweep{syntax:'<angle>';inherits:false;initial-value:360deg}
 @keyframes cgDraw{from{--cg-sweep:0deg}to{--cg-sweep:360deg}}
 :root[data-style=prism] :is(.charts button.on,.quota-seg button[aria-pressed=true],.router-chips button.on,#mw-root .mw-presets button[aria-pressed=true],#mw-modal .mw-presets button[aria-pressed=true],#mw-root .mw-seg button[aria-pressed=true],#mw-modal .mw-seg button[aria-pressed=true],#todo-page .todo-bar button[aria-pressed=true],.memory-presentation button[aria-pressed=true]){position:relative;background:var(--sel-fill) padding-box}
-:root[data-style=prism] :is(.charts button.on,.quota-seg button[aria-pressed=true],.router-chips button.on,#mw-root .mw-presets button[aria-pressed=true],#mw-modal .mw-presets button[aria-pressed=true],#mw-root .mw-seg button[aria-pressed=true],#mw-modal .mw-seg button[aria-pressed=true],#todo-page .todo-bar button[aria-pressed=true],.memory-presentation button[aria-pressed=true])::after{content:"";position:absolute;inset:-1px;border-radius:999px;padding:1.5px;background:conic-gradient(from 180deg,#4C8DF6,#9B72CB,#D96570,#F2B84B,#4C8DF6);-webkit-mask:conic-gradient(from 180deg,#000 var(--cg-sweep),transparent 0),linear-gradient(#000 0 0) content-box,linear-gradient(#000 0 0);-webkit-mask-composite:source-in,xor;mask:conic-gradient(from 180deg,#000 var(--cg-sweep),transparent 0),linear-gradient(#000 0 0) content-box,linear-gradient(#000 0 0);mask-composite:intersect,exclude;animation:cgDraw .6s cubic-bezier(.4,0,.2,1) backwards;pointer-events:none}
+:root[data-style=prism] :is(.charts button.on,.quota-seg button[aria-pressed=true],.router-chips button.on,#mw-root .mw-presets button[aria-pressed=true],#mw-modal .mw-presets button[aria-pressed=true],#mw-root .mw-seg button[aria-pressed=true],#mw-modal .mw-seg button[aria-pressed=true],#todo-page .todo-bar button[aria-pressed=true],.memory-presentation button[aria-pressed=true])::after{content:"";position:absolute;inset:-1px;border-radius:999px;padding:1.5px;background:conic-gradient(from 180deg,#4C8DF6,#9B72CB,#D96570,#F2B84B,#4C8DF6);-webkit-mask:conic-gradient(from 180deg,#000 var(--cg-sweep),transparent 0),linear-gradient(#000 0 0) content-box,linear-gradient(#000 0 0);-webkit-mask-composite:source-in,xor;mask:conic-gradient(from 180deg,#000 var(--cg-sweep),transparent 0),linear-gradient(#000 0 0) content-box,linear-gradient(#000 0 0);mask-composite:intersect,exclude;animation:cgDraw 220ms var(--ease-snappy,cubic-bezier(0.2,0,0,1)) backwards;pointer-events:none}
 
 /* Two-option segmented (.quota-seg, e.g. 按付费设置/按官方标价): one prism thumb slides between options, like 计费/用量. */
 :root[data-style=prism] .quota-seg{position:relative}
-:root[data-style=prism] .quota-seg::before{content:"";position:absolute;top:50%;height:26px;margin-top:-13px;left:4px;width:calc(50% - 6px);border-radius:999px;border:1px solid transparent;background:linear-gradient(var(--sel-fill),var(--sel-fill)) padding-box,var(--prism) border-box;box-shadow:var(--sel-glow);transition:transform .28s cubic-bezier(.2,.8,.2,1),opacity .2s;pointer-events:none}
+:root[data-style=prism] .quota-seg::before{content:"";position:absolute;top:50%;height:26px;margin-top:-13px;left:4px;width:calc(50% - 6px);border-radius:999px;border:1px solid transparent;background:linear-gradient(var(--sel-fill),var(--sel-fill)) padding-box,var(--prism) border-box;box-shadow:var(--sel-glow);transition:transform 180ms var(--ease-spring,cubic-bezier(0.22,1,0.36,1)),opacity 140ms;pointer-events:none}
 :root[data-style=prism] .quota-seg:has(>button:nth-of-type(2)[aria-pressed=true])::before{transform:translateX(calc(100% + 4px))}
 :root[data-style=prism] .quota-seg:not(:has(>button[aria-pressed=true]))::before{opacity:0}
-:root[data-style=prism] :is(#cost-mode,.quota-seg).quota-seg>button{position:relative;z-index:1;min-height:26px;height:26px;padding:0 14px;font-size:13px;border:0;transition:color .28s ease;background:transparent;box-shadow:none;animation:none}
+:root[data-style=prism] :is(#cost-mode,.quota-seg).quota-seg>button{position:relative;z-index:1;min-height:26px;height:26px;padding:0 14px;font-size:13px;border:0;transition:color 160ms var(--ease);background:transparent;box-shadow:none;animation:none}
 :root[data-style=prism] :is(#cost-mode,.quota-seg).quota-seg>button[aria-pressed=true]{background:transparent;box-shadow:none;animation:none;color:var(--text)}
 :root[data-style=prism] :is(#cost-mode,.quota-seg).quota-seg>button[type]::after,:root[data-style=prism] :is(#cost-mode,.quota-seg).quota-seg>button[aria-pressed]::after{content:none;display:none}
 
 /* Press feedback, icon nudge, overlays. */
-:where(:root[data-style=prism]) button:not(:disabled):active{transform:scale(.97)}
-:root[data-style=prism] #sidenav .nav-item svg{transition:transform .22s var(--ease-out),color .14s var(--ease)}
+:where(:root[data-style=prism]) button:not(:disabled):active{transform:scale(.98)}
+:root[data-style=prism] #sidenav .nav-item svg{transition:transform 160ms var(--ease-spring,cubic-bezier(0.22,1,0.36,1)),color 120ms var(--ease)}
 :root[data-style=prism] #sidenav .nav-item:hover svg{transform:translateX(2px)}
-:root[data-style=prism] .modal-panel{animation:cgModal .28s var(--ease-out)}
-:root[data-style=prism] .dd.open .dd-it{animation:cgItem .24s var(--ease-out) backwards}
-:root[data-style=prism] .dd.open .dd-it:nth-child(2){animation-delay:.02s}
-:root[data-style=prism] .dd.open .dd-it:nth-child(3){animation-delay:.04s}
-:root[data-style=prism] .dd.open .dd-it:nth-child(n+4){animation-delay:.06s}
-:root[data-style=prism] .wb-chev{transition:transform .26s var(--ease-out)}
-::view-transition-old(root),::view-transition-new(root){animation-duration:.32s;animation-timing-function:cubic-bezier(.2,0,0,1)}
+:root[data-style=prism] .modal-panel{animation:cgModal 180ms var(--ease-spring,cubic-bezier(0.22,1,0.36,1))}
+:root[data-style=prism] .dd.open .dd-it{animation:cgItem 140ms var(--ease-spring,cubic-bezier(0.22,1,0.36,1)) backwards}
+:root[data-style=prism] .dd.open .dd-it:nth-child(2){animation-delay:15ms}
+:root[data-style=prism] .dd.open .dd-it:nth-child(3){animation-delay:30ms}
+:root[data-style=prism] .dd.open .dd-it:nth-child(n+4){animation-delay:45ms}
+:root[data-style=prism] .wb-chev{transition:transform 160ms var(--ease-spring,cubic-bezier(0.22,1,0.36,1))}
+::view-transition-old(root),::view-transition-new(root){animation-duration:200ms;animation-timing-function:cubic-bezier(.2,0,0,1)}
 @media (prefers-reduced-motion:reduce){::view-transition-old(root),::view-transition-new(root){animation:none}}
 
 /* ===== theme picker swatch ===== */

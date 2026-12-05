@@ -28,7 +28,7 @@ def validate(command, args):
         raise ValueError('星云查询过长。')
 
 
-def resources(runtime=None):
+def resources(runtime=None, required=('galaxy.html', 'galaxy.py', 'galaxy_reading.py')):
     runtime = Path(runtime) if runtime is not None else default_root()
     candidates = []
     override = os.environ.get('MEMORY_OS_GALAXY_DIR')
@@ -38,7 +38,6 @@ def resources(runtime=None):
         runtime / 'GalaxyResources',
         Path('/Applications/MemoryOS.app/Contents/Resources'),
     ])
-    required = ('galaxy.html', 'galaxy.py', 'galaxy_reading.py')
     for root in candidates:
         if all((root / name).is_file() for name in required):
             return root
@@ -46,12 +45,20 @@ def resources(runtime=None):
 
 
 def page(runtime=None):
-    html = (resources(runtime) / 'galaxy.html').read_text(encoding='utf-8')
+    html = (resources(runtime, required=('galaxy.html',)) / 'galaxy.html').read_text(encoding='utf-8')
     start = html.index('function send(command,args,done)')
     end = html.index('window.galaxyReply=', start)
     html = html[:start] + """function send(command,args,done){fetch('galaxy-data',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({command,args})}).then(async response=>{const result=await response.json();done(result)}).catch(()=>done({error:'unavailable',message:'星云读取失败，请重新读取。'}));}
 window.cgHostActive=false;
-window.addEventListener('message',e=>{if(e.source!==parent||e.origin!==location.origin||e.data?.type!=='cg-galaxy-active')return;window.cgHostActive=e.data.active===true;ambientFocused=window.cgHostActive;syncAmbientMotion()});
+window.addEventListener('message',e=>{
+ if(e.source!==parent||e.origin!==location.origin||!e.data)return;
+ if(e.data.type==='cg-galaxy-active'){window.cgHostActive=e.data.active===true;ambientFocused=window.cgHostActive;syncAmbientMotion();return;}
+ if(e.data.type==='cg-galaxy-theme'){
+  document.documentElement.dataset.cgStyle=e.data.style||'prism';
+  document.documentElement.dataset.cgTheme=e.data.theme||'dark';
+  if(e.data.reduced){ambientEnabled=false;syncAmbientMotion();}
+ }
+});
 """ + html[end:]
     html = html.replace("connect-src 'none'", "connect-src 'self'")
     # WebKit can suspend requestAnimationFrame in an occluded native window.
@@ -59,7 +66,15 @@ window.addEventListener('message',e=>{if(e.source!==parent||e.origin!==location.
     html = html.replace('scene.clear();fit(false)});}', 'scene.clear();fit(false);settleScene()});}', 1)
     html = html.replace('return ambientEnabled&&!reducedMotion.matches&&ambientFocused&&!document.hidden',
                         'return window.cgHostActive!==false&&ambientEnabled&&!reducedMotion.matches&&ambientFocused&&!document.hidden')
-    html = html.replace('</style>', '.library-brand{display:none}#librarySidebar{background:#19172bd9;border-color:#8d75bb33}.library-tabs{padding-top:16px}:root{--sidebar:240px}\n</style>', 1)
+    html = html.replace('</style>', (
+        '.library-brand{display:none}.library-tabs{padding-top:16px}:root{--sidebar:240px}'
+        '#librarySidebar{background:rgba(16,17,23,.82);border-color:rgba(255,255,255,.11);backdrop-filter:blur(18px) saturate(155%);-webkit-backdrop-filter:blur(18px) saturate(155%)}'
+        ':root[data-cg-style=original][data-cg-theme=dark] #librarySidebar{background:rgba(18,22,30,.82);border-color:rgba(255,255,255,.12)}'
+        ':root[data-cg-style=mono][data-cg-theme=dark] #librarySidebar{background:rgba(27,28,33,.86);border-color:rgba(255,255,255,.10)}'
+        ':root[data-cg-theme=warm] #librarySidebar{background:rgba(255,255,255,.88);border-color:rgba(15,23,42,.11);color:#1E293B}'
+        ':root[data-cg-style=original][data-cg-theme=warm] #librarySidebar{background:rgba(255,253,249,.90);border-color:rgba(43,37,32,.11);color:#2B2520}'
+        '@media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}\n</style>'
+    ), 1)
     return html
 
 

@@ -14,6 +14,7 @@ import os
 import re
 import shutil
 import socket
+import stat
 import subprocess
 import sys
 import tempfile
@@ -31,6 +32,14 @@ STATE_DIR = os.path.join(HOME_DIR, 'state')
 HOSTTAG = os.environ.get('GITSYNC_HOSTTAG') or socket.gethostname().split('.')[0] or 'local'
 QUIET_SECONDS = int(os.environ.get('GITSYNC_QUIET_SECONDS', '60'))
 MAX_FILE_BYTES = int(os.environ.get('GITSYNC_MAX_FILE_BYTES', str(90 * 1024 * 1024)))
+# 一轮自动提交的上限：超过就整轮不暂存、不扫描、不提交，只提醒（历史最大一批 200 个文件；
+# gitleaks 单核约 2.3MB/s，200MB 在超时内能扫完；再大的通常是生成数据，不该自动上 GitHub）。
+MAX_BATCH_FILES = int(os.environ.get('GITSYNC_MAX_BATCH_FILES', '5000'))
+MAX_BATCH_BYTES = int(os.environ.get('GITSYNC_MAX_BATCH_BYTES', str(200 * 1024 * 1024)))
+GITLEAKS_TIMEOUT = int(os.environ.get('GITSYNC_GITLEAKS_TIMEOUT', '900'))
+# 同一仓库连续超时：退避 30 分钟起、每次翻倍、最多 6 小时；成功跑完一轮清零。
+BACKOFF_BASE = int(os.environ.get('GITSYNC_BACKOFF_BASE', '1800'))
+BACKOFF_MAX = 6 * 3600
 GITLEAKS = os.environ.get('GITSYNC_GITLEAKS') or shutil.which('gitleaks') or '/opt/homebrew/bin/gitleaks'
 GH = os.environ.get('GITSYNC_GH') or shutil.which('gh') or '/opt/homebrew/bin/gh'
 NOTIFY_MODE = os.environ.get('GITSYNC_NOTIFY', 'osascript')  # osascript | file:<path> | none
@@ -450,6 +459,8 @@ class RepoSync:
         r = self.r
         embedded = [p.rstrip('/') for xy, p in entries
                     if xy == '??' and p.endswith('/') and os.path.exists(os.path.join(self.repo, p, '.git'))]
+        if self.too_big(entries, embedded):
+            return
         lock = os.path.join(gd, 'index.lock')
         try:
             fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
@@ -522,6 +533,41 @@ class RepoSync:
             if own_lock and os.path.exists(lock):
                 os.unlink(lock)
 
+    def batch_size(self, entries, skip):
+        """待自动提交的文件数、总字节、文件最多的 3 个目录。只 lstat 不读内容；排除项、嵌套仓库、
+        超过单文件上限的文件（另有规则，不提交）不计。排除项按路径前缀匹配，通配符不展开（只会多算）。"""
+        n = total = 0
+        dirs = {}
+        for xy, path in entries:
+            p = path.rstrip('/')
+            if any(p == s or p.startswith(s.rstrip('/') + '/') for s in skip):
+                continue
+            try:
+                st = os.lstat(os.path.join(self.repo, p))
+                size = 0 if stat.S_ISDIR(st.st_mode) else st.st_size
+            except OSError:
+                size = 0  # 已删除的文件
+            if size > MAX_FILE_BYTES:
+                continue
+            n += 1
+            total += size
+            parts = p.split('/')
+            d = '/'.join(parts[:min(3, len(parts) - 1)]) or '（根目录）'
+            dirs[d] = dirs.get(d, 0) + 1
+        return n, total, sorted(dirs.items(), key=lambda kv: -kv[1])[:3]
+
+    def too_big(self, entries, embedded):
+        """一轮要提交的内容超过上限：不暂存、不扫描、不提交，拦下并提醒，返回 True。"""
+        n, total, top = self.batch_size(entries, embedded + list(self.r.get('exclude') or []))
+        if n <= MAX_BATCH_FILES and total <= MAX_BATCH_BYTES:
+            return False
+        self.block('待提交内容过大（%d 个文件，%d MB，超过自动提交上限 %d 个文件 / %d MB），本轮不暂存、不扫描、不提交；'
+                   '主要在 %s。请把生成的数据加进 .gitignore，或 gitsync.py set %s exclude <目录>，或手动提交'
+                   % (n, total // 1048576, MAX_BATCH_FILES, MAX_BATCH_BYTES // 1048576,
+                      '、'.join('%s（%d 个）' % kv for kv in top), self.name),
+                   key='bulk:' + self.name)
+        return True
+
     def preview(self):
         """只读预览：在临时索引里暂存，报告将提交的文件数、超大文件、gitleaks 结果。不提交、不动真实索引。"""
         if not os.path.isdir(self.repo):
@@ -534,6 +580,11 @@ class RepoSync:
             return info
         embedded = [p.rstrip('/') for xy, p in entries
                     if xy == '??' and p.endswith('/') and os.path.exists(os.path.join(self.repo, p, '.git'))]
+        n, total, top = self.batch_size(entries, embedded + list(self.r.get('exclude') or []))
+        if n > MAX_BATCH_FILES or total > MAX_BATCH_BYTES:
+            info.update(changes=n, bytes=total, top_dirs=top, too_big='超过自动提交上限 %d 个文件 / %d MB：不暂存、不扫描、不提交'
+                        % (MAX_BATCH_FILES, MAX_BATCH_BYTES // 1048576))
+            return info
         fd, tmp_index = tempfile.mkstemp(dir=STATE_DIR, prefix='preview-index-')
         os.close(fd)
         try:
@@ -593,7 +644,7 @@ class RepoSync:
             e = dict(os.environ)
             e.update(ENV_BASE)
             e.update(env)
-            p = subprocess.run(cmd, cwd=self.repo, env=e, capture_output=True, timeout=900)
+            p = subprocess.run(cmd, cwd=self.repo, env=e, capture_output=True, timeout=GITLEAKS_TIMEOUT)
             try:
                 with open(report, encoding='utf-8') as f:
                     findings = json.load(f)
@@ -605,7 +656,12 @@ class RepoSync:
                 return [{'file': x.get('File'), 'rule': x.get('RuleID'), 'line': x.get('StartLine')} for x in findings]
             return 'gitleaks 退出码 %d' % p.returncode
         finally:
-            os.unlink(report)
+            # gitleaks 启动时先删掉 --report-path 的旧文件、扫完才写（8.30.1 实测）；超时被杀时文件不存在，
+            # 不能让 FileNotFoundError 盖住 TimeoutExpired。
+            try:
+                os.unlink(report)
+            except FileNotFoundError:
+                pass
 
     # ---- 网络
     def fetch(self):
@@ -939,6 +995,30 @@ class RunLock:
                 time.sleep(2)
 
 
+def backoff_skip(r, only):
+    """连续超时的仓库在退避期内跳过本轮（返回 True）。手动 run --only（控制台“重试”）不受退避限制。"""
+    until = r.get('backoff_until')
+    if not until or only or datetime.datetime.fromisoformat(until).timestamp() <= time.time():
+        return False
+    r['last_result'] = '连续 %d 次超时，退避中：%s 后再试' % (r.get('timeout_streak', 0), until)
+    log('跳过：' + r['last_result'], r['name'])
+    return True
+
+
+def timeout_backoff(r):
+    """记一次超时：同一仓库连续超时按 BACKOFF_BASE 起翻倍退避（最多 BACKOFF_MAX），标 blocked 并提醒。"""
+    n = r['timeout_streak'] = r.get('timeout_streak', 0) + 1
+    delay = min(BACKOFF_BASE * 2 ** (n - 1), BACKOFF_MAX)
+    r['backoff_until'] = (datetime.datetime.now().astimezone() +
+                          datetime.timedelta(seconds=delay)).isoformat(timespec='seconds')
+    if r['status'] != 'conflict':
+        r['status'] = 'blocked'
+        r['status_reason'] = '连续 %d 次超时（%s），%s 前不再自动同步' % (n, r['last_result'], r['backoff_until'])
+    log('超时退避：连续第 %d 次，%s 前跳过' % (n, r['backoff_until']), r['name'])
+    notify('Git 同步：%s 需要处理' % r['name'], '连续 %d 次超时，暂停自动同步 %d 分钟（%s）' % (n, delay // 60, r['last_result']),
+           key='timeout:' + r['name'])
+
+
 # ---------------------------------------------------------------- 命令
 
 def cmd_run(args):
@@ -966,15 +1046,18 @@ def cmd_run(args):
             continue
         if r['status'] == 'disabled':
             fetch_listed(r)
-        if r['status'] not in ('disabled', 'paused'):
+        if r['status'] not in ('disabled', 'paused') and not backoff_skip(r, args.only):
             try:
                 RepoSync(r, mem).run()
+                r.pop('timeout_streak', None)
+                r.pop('backoff_until', None)
             except Skip as exc:
                 r['last_result'] = str(exc)
                 log('跳过：%s' % exc, r['name'])
             except subprocess.TimeoutExpired as exc:
                 r['last_result'] = '超时：%s' % ' '.join(map(str, exc.cmd[:6]))
                 log(r['last_result'], r['name'])
+                timeout_backoff(r)
             except Exception as exc:
                 r['last_result'] = '出错：%s' % str(exc)[:300]
                 log('出错：%s\n%s' % (exc, traceback.format_exc()[-1500:]), r['name'])
