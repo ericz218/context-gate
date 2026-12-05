@@ -43,13 +43,59 @@ class OfficialPriceRuleTests(unittest.TestCase):
         self.assertEqual(self.price('us.xai.grok-4.7', 'official')['output'], 6)
         self.assertEqual(self.price('gpt-5.6-terra', 'actual')['input'], 2)
         self.assertEqual(self.price('gpt-5.6-terra', 'official')['output'], 12)
+        self.assertEqual(self.price('gpt-6.2-astra', 'official')['input'], 8)
+        self.assertEqual(self.price('gpt-6.2-astra', 'official')['output'], 40)
+        self.assertEqual(self.price('gpt-6.2-sol', 'actual')['input'], 2)
+        self.assertEqual(self.price('gpt-6.2-sol', 'official')['input'], 2)
+        self.assertEqual(self.price('gpt-6.2-sol', 'official')['output'], 10)
+        self.assertEqual(self.price('gpt-6.2-sol', 'official')['cache_read'], 0.1)
+        # GPT-6.2 Sol <= 272k: 200k plain * $2 + 50k cached * $0.1 + 10k output * $10 = $0.505.
+        self.assertAlmostEqual(prices.row_cost('gpt-6.2-sol', 250_000, 10_000, 50_000,
+                                               state_dir=self.tmp, mode='official'), 0.505)
+        # GPT-6.2 Sol > 272k: input & cache double ($4 / $0.2), output 1.5x ($15) across the whole request.
+        # 250k plain * $4 + 50k cached * $0.2 + 10k output * $15 = $1.16.
+        self.assertAlmostEqual(prices.row_cost('gpt-6.2-sol', 300_000, 10_000, 50_000,
+                                               state_dir=self.tmp, mode='official'), 1.16)
+        self.assertEqual(self.price('gemini-4-neon', 'actual')['input'], 3)
+        self.assertEqual(self.price('gemini-4-neon', 'official')['input'], 3)
+        self.assertEqual(self.price('gemini-4-neon', 'official')['output'], 15)
+        self.assertEqual(self.price('gemini-4-neon', 'official')['cache_read'], 0.15)
+        self.assertEqual(self.price('gemini-neon', 'official')['input'], 3)
+        # Gemini 4 Neon: 100k plain * $3 + 900k cached * $0.15 + 100k output * $15 = $1.935.
+        self.assertAlmostEqual(prices.row_cost('gemini-4-neon', 1_000_000, 100_000, 900_000,
+                                               state_dir=self.tmp, mode='official'), 1.935)
+        self.assertEqual(self.price('gemini-4-carbon', 'official')['input'], 2)
+        self.assertEqual(self.price('gemini-4-carbon', 'official')['output'], 10)
+        self.assertEqual(self.price('gemini-4-carbon', 'official')['cache_read'], 0.1)
+        # Gemini 4 Carbon doubles from $2/$10/$0.10 to $4/$20/$0.20 on 2026-12-01 UTC.
+        nov_ts = 1794960000  # 2026-11-18 UTC
+        dec_ts = 1796169600  # 2026-12-02 UTC
+        self.assertAlmostEqual(prices.row_cost('gemini-4-carbon', 1_000_000, 100_000, 900_000,
+                                               state_dir=self.tmp, mode='official', at=nov_ts), 1.29)
+        self.assertAlmostEqual(prices.row_cost('gemini-4-carbon', 1_000_000, 100_000, 900_000,
+                                               state_dir=self.tmp, mode='official', at=dec_ts), 2.58)
+        self.assertEqual(self.price('kiro/claude-opus-5.5', 'official', 'router')['input'], 4)
+        self.assertEqual(self.price('chun/claude-sonnet-5.5', 'official', 'router')['output'], 10)
+        self.assertEqual(self.price('chun/claude-haiku-5.5', 'official', 'router')['input'], 0.1)
+        self.assertEqual(self.price('minimax-m3', 'official')['output'], 1.2)
         self.assertEqual(self.price('gpt-oss-120b-medium', 'actual')['output'], 0.6)
         self.assertEqual(self.price('metamuse/muse-wonder-1.0', 'actual')['input'], 4)
         self.assertEqual(self.price('mercury/mercury-3', 'actual')['output'], 0.7)
         self.assertEqual(self.price('us.anthropic.claude-fable-5-1', 'official')['input'], 10)
+        # Claude Fable 5.2 ($8/$40/$0.20/$10) must not fall into claude-fable-5 ($10/$50).
+        self.assertEqual(self.price('claude-fable-5-2', 'actual')['input'], 8)
+        self.assertEqual(self.price('claude-fable-5-2', 'official')['output'], 40)
+        self.assertEqual(self.price('claude-fable-5-2', 'official')['cache_read'], 0.2)
+        self.assertEqual(self.price('claude-fable-5-2', 'official')['cache_write'], 10)
+        self.assertEqual(self.price('claude-fable-5-2-fast', 'official')['input'], 16)
+        self.assertEqual(self.price('claude-fable-5-2-fast', 'official')['output'], 80)
+        # Devin hyphenated OpenAI/GLM ids resolve to the same list rates.
+        self.assertEqual(self.price('gpt-6-2-astra', 'official')['input'], 8)
+        self.assertEqual(self.price('gpt-6-2-sol', 'official')['output'], 10)
+        self.assertEqual(self.price('glm-5-3', 'official')['input'], 1.4)
 
     def test_models_without_official_price_stay_unpriced_never_zero(self):
-        for model in ('gemini-web/gemini-flash', 'gemini-pro', 'gemini-flash', 'gemini-flash-lite',
+        for model in ('qwen14b', 'gemini-pro', 'gemini-flash', 'gemini-flash-lite',
                       'qwen14b', 'qwen2.5-coder:7b', 'MiniCPM5-2B', 'probe-mantle-gpt', 'compactor',
                       'swe-2-flash-medium', 'deepai-cyber', 'glyph-cluster', 'antigravity-unknown',
                       'gpt-flash', 'qwen2.5-coder:14b', 'x'):

@@ -33,6 +33,7 @@ WINDOW_SECONDS = {'five_hour': 5*3600, 'weekly': 7*86400}
 RANGES = ('day', 'week', 'month', 'year', 'all')
 RANGE_SECONDS = {'week': 7*86400, 'month': 30*86400, 'year': 365*86400}
 HISTORY_FILE = 'quota-history.jsonl'
+HISTORY_ARCHIVE_FILE = 'quota-history.archive.jsonl'
 HISTORY_KEEP = 5000
 HISTORY_BYTES = 10*1024*1024
 
@@ -1746,7 +1747,7 @@ class Quotas:
                                state_dir=self.state_dir, cache_creation=creation, platform=None)
 
     def _append_history(self, platform, windows, account=None):
-        """One JSONL line per successful check, capped by rewrite; best effort."""
+        """One JSONL line per successful check; archive overflow instead of deleting."""
         try:
             path = self.state_dir/HISTORY_FILE
             self.state_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -1763,7 +1764,16 @@ class Quotas:
                     with path.open(errors='replace') as stream:
                         oversized = sum(1 for _ in stream) >= HISTORY_KEEP
             if oversized:
-                lines = [line for line in path.read_text(errors='replace').splitlines() if line.strip()][-max(1, HISTORY_KEEP-1):]
+                all_lines = [line for line in path.read_text(errors='replace').splitlines() if line.strip()]
+                keep = max(1, HISTORY_KEEP-1)
+                if len(all_lines) > keep:
+                    archived = all_lines[:-keep]
+                    archive_path = self.state_dir/HISTORY_ARCHIVE_FILE
+                    with archive_path.open('a') as archive_stream:
+                        archive_stream.write('\n'.join(archived)+'\n')
+                    lines = all_lines[-keep:]
+                else:
+                    lines = all_lines
                 lines.append(entry)
                 temporary = path.with_suffix('.tmp')
                 temporary.write_text('\n'.join(lines)+'\n')

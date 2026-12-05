@@ -1,4 +1,4 @@
-"""Regression and runtime tests for t23cgnebula: world-class Memory Nebula
+"""Regression and runtime tests: world-class Memory Nebula
 visual hierarchy across 3 theme families x 2 modes, adjacency focus-dimming,
 damped pan/zoom inertia, O(1) spatial hit-testing, 60fps large-graph budget,
 reduced-motion support, and preservation of text/nebula switching & live recall.

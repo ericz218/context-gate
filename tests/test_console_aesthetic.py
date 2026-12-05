@@ -1,4 +1,4 @@
-"""Regression tests for t21cgaesthetic + t22cgspot: flagship dual-layer pointer
+"""Regression tests: flagship dual-layer pointer
 spotlight (1px near-field border reveal + crisp specular glare across all pages),
 sidebar branch expand/collapse elastic slider continuity, Swiss 3-tier KPI cards
 & site-wide subtitle alignment, staggered choreography, damped chart tooltip,

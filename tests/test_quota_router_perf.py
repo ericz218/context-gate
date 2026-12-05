@@ -1,4 +1,4 @@
-"""Concurrency, pooling, circuit-breaker, SWR cache, redaction, and regression tests for t19cgquota."""
+"""Concurrency, pooling, circuit-breaker, SWR cache, redaction, and regression tests."""
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os

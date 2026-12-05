@@ -1,4 +1,4 @@
-"""Regression & performance tests for t23cgnebula: world-class Memory Nebula
+"""Regression & performance tests: world-class Memory Nebula
 visual hierarchy, 3 themes x dark/warm palettes, focus adjacency dimming,
 damped camera physics & inertia, 1000-node spatial index 60fps scalability,
 prefers-reduced-motion support, and galaxy_bridge theme synchronization.

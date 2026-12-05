@@ -1,4 +1,4 @@
-"""Regression tests for t20cguimax: monotone spline chart, null-gap bridging,
+"""Regression tests: monotone spline chart, null-gap bridging,
 GPU shared-element sliding indicators, three-theme craft, and relaxed motion rhythm.
 """
 import re

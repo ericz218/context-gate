@@ -48,10 +48,13 @@ DEFAULT_RULES = [
     {'match': 'gpt-6.1-terra', 'input': 1, 'output': 5, 'cache_read': 0.05, 'cache_write': 1.25,
      'long_context_threshold': 272000, 'long_input_multiplier': 2, 'long_output_multiplier': 1.5,
      'source': 'https://developers.openai.com/api/docs/models/gpt-6.1-terra', 'verified_at': '2026-10-31'},
+    {'match': 'gpt-6-1-terra', 'input': 1, 'output': 5, 'cache_read': 0.05, 'cache_write': 1.25,
+     'long_context_threshold': 272000, 'long_input_multiplier': 2, 'long_output_multiplier': 1.5,
+     'source': 'https://developers.openai.com/api/docs/models/gpt-6.1-terra', 'verified_at': '2026-10-31'},
     # GPT-5.6 Terra standard rates, USD/1M. Above 272k tokens input and cache
     # double and output rises 1.5x, same shape as GPT-6.1 Terra.
     {'match': 'gpt-5.6-terra',
-     'model_ids': ['gpt-5.6-terra'],
+     'model_ids': ['gpt-5.6-terra', 'gpt-5-6-terra'],
      'input': 2, 'output': 12, 'cache_read': 0.2, 'cache_write': 2.5,
      'long_context_threshold': 272000, 'long_input_multiplier': 2, 'long_output_multiplier': 1.5,
      'source': 'https://developers.openai.com/api/docs/pricing', 'verified_at': '2026-11-08'},
@@ -119,6 +122,7 @@ DEFAULT_RULES = [
     # gpt-6-astra is the top tier; batch/fast/ultrafast tiers are not modeled.
     {'match': 'gpt-6-astra', 'input': 10, 'output': 50, 'cache_read': 1, 'cache_write': 12.5},
     {'match': 'gpt-6.1-sol', 'input': 2, 'output': 10, 'cache_read': 0.1, 'cache_write': 2.5},
+    {'match': 'gpt-6-1-sol', 'input': 2, 'output': 10, 'cache_read': 0.1, 'cache_write': 2.5},
     {'match': 'gpt-6-sol', 'input': 2, 'output': 10, 'cache_read': 0.2, 'cache_write': 2.5},
     # Verified 2026-10-02 against OpenAI's pricing docs and third-party trackers.
     {'match': 'gpt-6-luna', 'input': 0.1, 'output': 0.5, 'cache_read': 0.01, 'cache_write': 0.125},
@@ -153,9 +157,11 @@ DEFAULT_RULES = [
      'source': 'https://www.anthropic.com/pricing',
      'source_name': 'Anthropic', 'price_basis': 'vendor', 'verified_at': '2026-12-03'},
     {'match': 'claude-opus-5-5', 'input': 4, 'output': 20, 'cache_read': 0.2},
+    {'match': 'claude-opus-5.5', 'input': 4, 'output': 20, 'cache_read': 0.2},
     {'match': 'claude-opus-5', 'input': 5, 'output': 25, 'cache_read': 0.5},
     {'match': 'claude-opus-4', 'input': 15, 'output': 75, 'cache_read': 1.5},
     {'match': 'claude-sonnet-5-5', 'input': 2, 'output': 10, 'cache_read': 0.2},
+    {'match': 'claude-sonnet-5.5', 'input': 2, 'output': 10, 'cache_read': 0.2},
     {'match': 'claude-sonnet-5', 'input': 2, 'output': 10, 'cache_read': 0.2},
     {'match': 'claude-sonnet-4', 'input': 3, 'output': 15, 'cache_read': 0.3},
     {'match': 'claude-3-7-sonnet', 'input': 3, 'output': 15, 'cache_read': 0.3},
@@ -163,6 +169,7 @@ DEFAULT_RULES = [
     # Verified 2026-10-08 against the claude-api pricing table: prompts up to
     # 100K tokens. Longer prompts bill $0.50/$2.50 and are not modeled here.
     {'match': 'claude-haiku-5-5', 'input': 0.1, 'output': 0.5, 'cache_read': 0.01, 'cache_write': 0.125},
+    {'match': 'claude-haiku-5.5', 'input': 0.1, 'output': 0.5, 'cache_read': 0.01, 'cache_write': 0.125},
     {'match': 'claude-haiku-4', 'input': 1, 'output': 5, 'cache_read': 0.1},
     # Grok 4.7 list price (xAI / Bedrock global): $2 / $6, cache read $0.50.
     # Same numbers as the official rule, so 按付费设置 can price a named Grok call.
@@ -175,7 +182,9 @@ DEFAULT_RULES = [
      'input': 2, 'output': 6, 'cache_read': 0.5, 'cache_write': 2.5},
     {'match': 'claude-3-5-haiku', 'input': 0.8, 'output': 4, 'cache_read': 0.08},
     {'match': 'glm-5.3-flash', 'input': 0.15, 'output': 0.5, 'cache_read': 0.03},
+    {'match': 'glm-5-3-flash', 'input': 0.15, 'output': 0.5, 'cache_read': 0.03},
     {'match': 'glm-5.3', 'input': 1.4, 'output': 4.4, 'cache_read': 0.26},
+    {'match': 'glm-5-3', 'input': 1.4, 'output': 4.4, 'cache_read': 0.26},
     {'match': 'glm-', 'input': 0.6, 'output': 2.2, 'cache_read': 0.11},
     # Free per owner confirmation 2026-10-08: DeepSeek-V4-Flash, qwen3-14b (local).
     {'match': 'deepseek-v4-flash', 'input': 0, 'output': 0, 'cache_read': 0},
@@ -377,6 +386,19 @@ OFFICIAL_RULES = [
      'source_name': 'Amazon Bedrock / Together via OpenRouter',
      'price_basis': 'provider',
      'verified_at': '2026-11-03'},
+    {'match': 'minimax-m3',
+     'model_ids': ['minimax-m3'],
+     'input': 0.3,
+     'output': 1.2,
+     'cache_read': 0.06,
+     'cache_write': 0.3,
+     'long_context_threshold': 512000,
+     'long_input_multiplier': 2,
+     'long_output_multiplier': 2,
+     'source': 'https://platform.minimax.io/docs/guides/pricing-paygo',
+     'source_name': 'MiniMax',
+     'price_basis': 'vendor',
+     'verified_at': '2026-11-17'},
     # DeepSeek V3.2 (Bedrock in-region).
     {'match': 'deepseek.v3.2', 'input': 0.62, 'output': 1.85},
     {'match': 'deepseek-v3.2', 'input': 0.62, 'output': 1.85},
