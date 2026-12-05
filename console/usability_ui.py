@@ -30,18 +30,18 @@ TERMS = {
     '缓存': '重复输入被复用，通常可减少输入费用。缓存命中率表示复用的输入所占比例。',
     '对照测试': '同一任务分别使用和不使用压缩，各运行一次后比较。未做对照的请求不计算节省。',
     '交接': '供下次继续工作使用的记录，包括已完成内容、未完成内容和下一步。',
-    '思考档位': '模型投入多少思考。较高档位通常更慢，也可能消耗更多额度；具体取决于模型。',
+    '思考档位': '模型的思考深度。耗时和额度用量取决于模型与任务。',
     '验收': '检查结果是否符合你写的要求。任务结束与验收通过是两个不同状态。',
-    '托管任务': '从本控制台的任务中心或群聊发起的任务。单独打开的其他聊天不一定能由这里控制。',
+    '托管任务': '从本控制台的任务中心或群聊发起的任务，可由这里统一控制。',
     '角色分工': '决策负责方案，执行负责实现；切换角色会沿用已有任务上下文。',
     '文字提取': '只读取文档中的文字和表格，不保留完整排版。图片中的文字目前不会自动识别。',
-    '权重': '记忆被优先使用的程度。权重高不代表内容一定正确。',
-    '置信度': '系统对这条记忆可靠程度的评估，不是经过保证的正确率。',
+    '权重': '记忆被优先使用的程度。',
+    '置信度': '系统对这条记忆可靠程度的评估。',
     '归档': '保留记录，通常不再优先用于当前任务；仍可查看或导出。',
     '上下文': 'AI 回答前能看到的项目文件、记忆和对话内容。压缩会挑选相关部分再发送。',
-    '估算用量': '压缩前后按文本量估算；实际输入和输出来自供应商。估算不等于账单用量。',
-    '价格模式': '按付费设置：免费额度和本地模型按 0 计算。按官方标价：估算相同用量的标价。两者都不是供应商账单。',
-    '预算记录': '余额由你手工登记，这里不会读取真实账户余额，也不会实际扣款。',
+    '估算用量': '压缩前后按文本量估算；实际输入和输出来自供应商。',
+    '价格模式': '按付费设置：免费额度和本地模型记 $0。按官方标价：按公开标价估算。',
+    '预算记录': '由你手工登记的本地余额记录。',
     '预留与结算': '先从可用预算中预留一笔，结束后按登记用量结算。目前用于本机模拟记录。',
     '额度周期': '平台按 5 小时或每周等周期计算额度。恢复时间表示本周期何时结束。',
     '提醒门槛': '剩余额度低于这个百分比时提醒。例如填 20，表示剩余不超过 20% 时提醒。',
@@ -81,7 +81,7 @@ EN = {
 
 EN.update({
     " 个模型缺少价格，只统计用量。": " models have no price; only usage is counted.",
-    "Local Model Router 汇总自定义连接与本地模型；付费模型仍按原价格计算，不因分类改变而变成免费。": "Local Model Router includes custom connections and local models. Paid models keep their original rates.",
+    "Local Model Router 汇总自定义连接与本地模型，付费模型仍按原价计算。": "Local Model Router groups custom connections and local models; paid models keep their rates.",
     "两边改到了同一处，已保留双方内容，等待合并。": "Both computers changed the same content. Both versions are saved and need merging.",
     "价格与统计说明": "Prices and calculations",
     "价格配置：": "Price configuration: ",
@@ -99,19 +99,19 @@ EN.update({
     "只有同一任务分别使用和不使用压缩后，才计算对照节省。": "Savings are counted only when the same task has been run both with and without compression.",
     "可信程度评估于 ": "Confidence assessed on ",
     "同一模型的不同思考档位合并统计，原始名称保留在请求详情。": "Reasoning levels of the same model are grouped together. Original names remain in request details.",
-    "对比文字与表格内容，不比较排版或图表。": "Compare text and table contents. Formatting and charts are not compared.",
+    "仅对比文字与表格内容。": "Compares text and table contents only.",
     "尚无价格：": "No price available: ",
     "尚未加入自动同步": "Not included in automatic sync",
     "尚未连接 GitHub，当前无法上传或取回更新。": "GitHub is not connected. Uploads and downloads are unavailable.",
     "已有版本已同步；另有本机修改，提交后会自动上传。": "Committed versions are synced. Local edits will upload after they are committed.",
     "当前打开的工作版本与自动同步设置不同，需要核对。": "The current branch differs from the sync setting. Review the branch configuration.",
     "找不到登记的位置。项目可能已移动，或所在硬盘未连接。": "The saved project location is unavailable. The project may have moved or its drive may be disconnected.",
-    "换项目后下一轮生效；已有原应用会话会带着原项目的上下文继续，建议重要群聊保持项目不变。": "Project changes apply next round. Existing native app sessions retain the previous project context; keep important group chats on the same project.",
+    "换项目后下一轮生效；已有会话沿用原项目上下文。": "Project changes apply next round; existing sessions keep the previous context.",
     "新版本已取回这台电脑": "New versions have been downloaded to this computer.",
     "暂时连接不上 GitHub，稍后会重试。": "GitHub is temporarily unreachable. Sync will retry later.",
     "更新中…": "Updating…",
     "更新记忆文档": "Update memory documents",
-    "最近没有文件传输。没有改动时不会重复上传或下载。": "No recent transfers. Files are transferred only when something changes.",
+    "最近没有文件传输。": "No recent transfers.",
     "本机修改已保存到 GitHub": "Local changes have been saved to GitHub.",
     "本项目只取回更新，不自动上传修改。": "This project downloads updates only. Local edits are not uploaded automatically.",
     "点击“更新记忆文档”生成完整阅读文档。": "Select “Update memory documents” to generate readable documents.",
@@ -129,9 +129,9 @@ EN.update({
     "从系统开始记录账号时统计；更早的用量不归到当前账号。": "Usage is attributed from the time account tracking began. Earlier usage is not assigned to the current account.",
     "保留完整原始记录，适合备份或进一步处理。": "Keep the complete source records for backup or further processing.",
     "分类文档包": "Documents by topic",
-    "原件保存在本机，不调用 AI。支持文字版 PDF；扫描图片暂不能识别。旧版 Word/Excel 请先另存为 DOCX/XLSX。": "Originals stay on this computer; no AI is used. Text-based PDFs are supported; scanned images are not. Convert older Word or Excel files to DOCX or XLSX first.",
+    "原件存本机，不调用 AI。支持文字版 PDF、DOCX、XLSX（暂不支持扫描图与旧版 DOC/XLS）。": "Kept locally without AI. Supports text PDF, DOCX, and XLSX (no scans or legacy DOC/XLS).",
     "原始记录包": "Source records",
-    "只控制本机已连接的 Claude Code、Codex 和控制台任务。远程或未连接的聊天可能需要手动停止，结果会逐项显示。持续低额度时每 30 秒重试，不取消未来预约。平台没有提供的额度显示为未知。": "Controls connected Claude Code, Codex and console tasks on this computer. Remote or disconnected chats may need to be stopped manually; results are listed individually. Retries every 30 seconds while quota stays low. Future scheduled tasks are kept. Quota unavailable from a provider is shown as unknown.",
+    "只控制本机已连接的 Claude Code、Codex 和控制台任务，停止结果逐项显示。持续低额度时至少间隔 30 秒重试，不影响未来预约。": "Controls connected local Claude Code, Codex, and console tasks; results are shown per item. Retries at least every 30s while quota stays low; future schedules stay intact.",
     "合成一份可阅读文档，并附原始记录；包括已归档和到期内容。": "Combine everything into one readable document with source records, including archived and expired entries.",
     "导出分类文档": "Export documents by topic",
     "按主题保存文档、目录和依据，保留文件夹结构。": "Save documents, indexes and sources by topic, preserving their folder structure.",
@@ -150,6 +150,19 @@ EN.update({
     "多设备数据共享已连接": "Multi-device data sharing connected",
     "多设备数据共享暂未连通，连接后会自动补齐": "Multi-device sync is disconnected. Missing changes will sync when reconnected.",
     "按官方标价估算，包含免费请求；这不是实际账单。": "Estimated at official list prices, including free requests. This is not a provider invoice.",
+    "按官方标价估算（含免费请求）。": "Estimated at official list prices (including free requests).",
+    " / 总输入 ": " / Total input ",
+    "复用 ": "Reused ",
+    "总缓存 ": "Total cache ",
+    "总输入 ": "Total input ",
+    "无缓存": "No cache",
+    "缓存写 ": "Cache write ",
+    "缓存净省 ": "Cache net savings ",
+    "缓存读 ": "Cache read ",
+    "较无缓存省 ": "Saved vs. uncached ",
+    "输入与输出均不含缓存；缓存读、缓存写与命中率来自供应商实测记录。耗时为请求开始到结束的时间。": "Input and output exclude cache; cache read, cache write, and hit rate come from provider measurements. Duration is request start to finish.",
+    "输入与输出均不含缓存；缓存读与缓存写单独统计，缓存命中率 = 缓存读 / 总输入（未缓存输入 + 缓存读 + 缓存写）。": "Input and output exclude cache; cache read and cache write are tracked separately, and cache hit rate = cache read / total input (uncached input + cache read + cache write).",
+    "输入与输出均不含缓存；缓存读与缓存写按各自单价计算，缓存净省为相对全额未缓存输入价格的差额。": "Input and output exclude cache; cache read and cache write are billed at their own rates, and net cache savings is the difference vs. uncached input pricing.",
     "按当前付费设置估算；免费额度和本地调用记为 $0。": "Estimated using configured payment settings. Free quotas and local calls count as $0.",
     "有修改并成功上传后，会显示时间": "The time appears after changes are uploaded successfully.",
     "有新版并成功取回后，会显示时间": "The time appears after a new version is downloaded successfully.",
@@ -192,7 +205,7 @@ EN.update({
     "缓存读取采用隐式缓存价；原始记录未区分显式缓存。": "Uses implicit-cache read rates; source records do not identify explicit caching.",
     "Flash-Next 按官方对应的 Qwen3.8-Flash 服务价格比较。": "Flash-Next is compared at the official corresponding Qwen3.8-Flash service rate.",
     "未公布缓存优惠，缓存输入按普通输入价比较。": "No cache discount is published; cached input is compared at the ordinary input rate.",
-    "官方标价优先用厂商价格；开源模型可用已注明来源的服务商参考价。价格按核对日的公开标价比较，不是历史账单。": "Vendor list prices take priority. Open models may use a labelled hosting-provider reference. Estimates use public list prices checked on the stated date, not historical invoices."
+    "优先用厂商标价，开源模型也可按注明来源的服务商参考价估算。": "Vendor list prices take priority; open models can also use a cited provider rate."
 })
 
 TERM_EN = {'tokens': ('tokens',
@@ -207,14 +220,14 @@ TERM_EN = {'tokens': ('tokens',
  '交接': ('Handoff',
         'A record for continuing work later: what is finished, what remains and what to do next.'),
  '思考档位': ('Reasoning effort',
-          'How much reasoning the model uses. Higher levels may take longer or use more quota, '
-          'depending on the model.'),
+          'How deeply the model reasons. Time and quota usage depend on the '
+          'model and task.'),
  '验收': ('Review',
         'Check whether the result meets your requirements. A finished task is separate from an approved '
         'result.'),
  '托管任务': ('Managed task',
-          'A task started from this console’s Task Center or Group Chat. Separate chats in other apps '
-          'may not be controllable here.'),
+          'Tasks started from Task Center or Group Chat and controlled from this '
+          'console.'),
  '角色分工': ('Roles',
           'Planning sets the approach; implementation carries it out. Existing task context is retained '
           'when roles change.'),
@@ -222,9 +235,9 @@ TERM_EN = {'tokens': ('tokens',
           'Reads text and tables without preserving full formatting. Text inside images is not '
           'recognized automatically.'),
  '权重': ('Priority weight',
-        'How strongly a memory is prioritized. A higher weight does not guarantee that its content is '
-        'correct.'),
- '置信度': ('Confidence', 'An assessment of a memory’s reliability, not a guaranteed accuracy rate.'),
+        'How strongly a memory is '
+        'prioritized.'),
+ '置信度': ('Confidence', 'An assessment of a memory’s reliability.'),
  '归档': ('Archive',
         'Keep the record while usually excluding it from current priorities. It can still be viewed or '
         'exported.'),
@@ -232,14 +245,14 @@ TERM_EN = {'tokens': ('tokens',
          'Project files, memories and conversation the AI can see before responding. Compression '
          'selects relevant parts to send.'),
  '估算用量': ('Estimated usage',
-          'Before-and-after compression figures are estimated from text. Actual input and output come '
-          'from the provider; estimates are not billable usage.'),
+          'Before-and-after compression figures are estimated from text; actual input and output come '
+          'from the provider.'),
  '价格模式': ('Cost basis',
-          'Configured cost treats free quotas and local models as zero. Official price estimates what '
-          'the same usage would cost at list price. Neither is a provider invoice.'),
+          'Configured cost counts free quotas and local models as $0. Official price estimates cost at '
+          'list price.'),
  '预算记录': ('Budget record',
-          'Balances are entered manually. This console does not read real account balances or charge '
-          'your account.'),
+          'Local balance records entered '
+          'manually.'),
  '预留与结算': ('Reserve and settle',
            'Reserve part of the available budget, then settle it using recorded usage. This currently '
            'simulates local bookkeeping.'),
@@ -362,6 +375,7 @@ function updatePageGuide(view){
  $('dd-period').hidden=!filtered;$('dd-platform').hidden=!filtered;$('cost-mode').hidden=!['overview','bill','plat'].includes(view);
  $('page-toolbar').hidden=!filtered&&!router;
  if(!filtered)$('filterchip').style.display='none';
+ const navListEl=typeof document.querySelector==='function'?document.querySelector('#sidenav .nav-list'):null;if(navListEl)navListEl.__navAnimAt=Date.now();
  for(const branch of document.querySelectorAll('.nav-branch')){
   const selected=[...branch.querySelectorAll('.nav-item')].some(b=>b.dataset.v===view);
   branch.classList.toggle('is-open',selected);

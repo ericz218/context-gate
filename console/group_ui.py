@@ -193,11 +193,11 @@ function groupRender(){
  $('group-session').textContent=m?.session?(T('原应用会话 ')+m.session):T('发送第一条消息后建立原应用会话');
  $('group-open-native').disabled=!m?.session||!!m.removed;
  $('group-native-history').disabled=!m;
- $('group-actual-model').textContent=m?.actual_model?T('最近实际模型：')+m.actual_model:'';$('group-actual-model').title=m?.actual_model?T('最近实际模型：')+m.actual_model+T('。原 App 下拉框的默认选择可能不同。'):'';
+ $('group-actual-model').textContent=m?.actual_model?T('最近实际模型：')+m.actual_model:'';$('group-actual-model').title=m?.actual_model?T('最近实际模型：')+m.actual_model+T('（来自最近一次模型记录）。'):'';
  $('group-usage').innerHTML=m?taskUsage(m):'';
  $('group-direct-send').disabled=groupSending||!m||!!m.removed;
  $('group-direct').disabled=!m||!!m.removed;
- $('group-direct').placeholder=(!m||!!m.removed)?T('这个框只发给点选的成员——先在左侧成员列表点一个成员；群消息请到「群内简报」发送'):T('直接给选中的成员发消息');
+ $('group-direct').placeholder=(!m||!!m.removed)?T('先在左侧选择成员；发全群请用「群内简报」'):T('直接给选中的成员发消息');
  groupButton();
 }
 function groupButton(){const text=$('group-input').value.trim()||(groupFiles.length?' ':''),running=(groupData?.jobs||[]).length>0;const b=$('group-send');b.textContent=text?T('发送'):running?('■ '+T('停止')):T('发送');b.classList.toggle('group-stop',!text&&running);b.disabled=groupResetting||groupSending||!groupData?.group||(!text&&!running);$('group-direct-send').disabled=groupSending||!groupData?.members?.some(m=>m.id===groupMember&&!m.removed);$('group-send-hint').textContent=text.includes('@')?T('发给指定成员'):T('发给全部成员');}
@@ -211,7 +211,7 @@ function groupDialog(action){
  const fields=$('group-dialog-fields');
  const memberList=groupActive().map(m=>'<label class="group-choice"><input type="checkbox" name="members" value="'+esc(m.id)+'">@'+esc(m.slug)+' · '+esc(m.platform)+'</label>').join('');
  if(action==='new'){$('group-dialog-title').textContent=T('新建群聊');fields.innerHTML='<label>'+T('群名')+'<input id="gd-name" required maxlength="80"></label><label>'+T('项目')+'<select id="gd-root">'+(groupData?.projects||[]).map(p=>'<option value="'+esc(p)+'">'+esc(p.split('/').pop())+'</option>').join('')+'<option value="__pick__">'+T('选择其他文件夹…')+'</option></select></label>';}
- else if(action==='rename'){const cur=groupData?.group||{};$('group-dialog-title').textContent=T('改名 / 换项目');fields.innerHTML='<label>'+T('群名')+'<input id="gd-name" maxlength="80" value="'+esc(cur.name||'')+'"></label><label>'+T('项目')+'<select id="gd-root">'+(groupData?.projects||[]).map(p=>'<option value="'+esc(p)+'"'+(p===cur.root?' selected':'')+'>'+esc(p.split('/').pop())+'</option>').join('')+'<option value="__pick__">'+T('选择其他文件夹…')+'</option></select></label><p class="muted">'+T('换项目后下一轮生效；已有原应用会话会带着原项目的上下文继续，建议重要群聊保持项目不变。')+'</p>';}
+ else if(action==='rename'){const cur=groupData?.group||{};$('group-dialog-title').textContent=T('改名 / 换项目');fields.innerHTML='<label>'+T('群名')+'<input id="gd-name" maxlength="80" value="'+esc(cur.name||'')+'"></label><label>'+T('项目')+'<select id="gd-root">'+(groupData?.projects||[]).map(p=>'<option value="'+esc(p)+'"'+(p===cur.root?' selected':'')+'>'+esc(p.split('/').pop())+'</option>').join('')+'<option value="__pick__">'+T('选择其他文件夹…')+'</option></select></label><p class="muted">'+T('换项目后下一轮生效；已有会话沿用原项目上下文。')+'</p>';}
  else if(action==='add'){$('group-dialog-title').textContent=T('添加成员');fields.innerHTML='<label>'+T('成员名')+'<input id="gd-slug" required maxlength="24" placeholder="'+T('例如 reviewer')+'"></label><label>'+T('平台')+'<select id="gd-platform"><option value="codex">Codex</option><option value="claude">Claude Code</option><option value="zcode">'+T('ZCode · 基础版（能接续会话，暂不能跨发消息）')+'</option></select></label><label>'+T('模型')+'<select id="gd-model"></select></label><label>'+T('思考档位')+'<select id="gd-effort"></select><span id="gd-fast-row" style="display:flex;gap:6px;align-items:center;margin-top:6px"><input type="checkbox" id="gd-fast"> '+T('⚡ 快速（额外推理选项，勾选时不用档位）')+'</span></label>';const fill=()=>{const p=$('gd-platform').value;$('gd-model').innerHTML=(groupData.models[p]||[]).map(v=>'<option>'+esc(v)+'</option>').join('');groupEfforts(p);$('gd-model').onchange=()=>groupEfforts(p,$('gd-effort').value);$('gd-fast-row').style.display=p==='codex'?'':'none';$('gd-fast').checked=false;$('gd-effort').disabled=false;};$('gd-fast').onchange=()=>{$('gd-effort').disabled=$('gd-fast').checked;};$('gd-platform').onchange=fill;fill();}
  else if(action==='mod'){$('group-dialog-title').textContent=T('角色分工');fields.innerHTML='<label>'+T('成员')+'<select id="gd-member">'+groupActive().map(m=>'<option value="'+esc(m.id)+'">@'+esc(m.slug)+' · '+esc(m.platform)+'</option>').join('')+'</select></label><label>'+T('角色')+'<select id="gd-role"><option>'+T('决策')+'</option><option>'+T('执行')+'</option><option>'+T('关闭')+'</option></select></label><label>'+T('模型')+'<select id="gd-model"></select></label><label>'+T('思考档位')+'<select id="gd-effort"></select></label><p class="muted">'+T('启用后，上下文压缩将自动交接到同平台新会话，保留方案、修改与验证结果。Codex：6.1 Sol high；Claude：Sonnet high；ZCode：原生模型。')+'</p>';
  $('gd-role').innerHTML=['决策','执行','关闭'].map(v=>'<option value="'+v+'">'+esc(T(v))+'</option>').join('');
@@ -348,7 +348,7 @@ async function groupSend(text,members){
   const request_id=sessionStorage.getItem(key)||crypto.randomUUID();sessionStorage.setItem(key,request_id);
   const result=await centerApi('groups/send',{...payload,request_id});sessionStorage.removeItem(key);
   if(sentGroup!==groupId)return false;
-  groupNotice(result.replayed?T('消息此前已登记，已确认原请求；没有重复派发。'):T('消息已登记，成功接收后成员会确认。'));
+  groupNotice(result.replayed?T('消息已登记，未重复派发。'):T('消息已登记，成功接收后成员会确认。'));
   await groupLoad();return true;
  }catch(e){if(sentGroup===groupId)groupNotice(e.message+T('；同内容重试会核对原请求。'));return false;}
  finally{groupSending=false;groupButton();}

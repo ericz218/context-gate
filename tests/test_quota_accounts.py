@@ -38,8 +38,12 @@ class QuotaAccountTests(unittest.TestCase):
         imp.ANTIGRAVITY_ROOTS=(self.state/'missing-antigravity',)
         self.original_deepai_pi=imp.DEEPAI_PI_ROOT
         self.original_deepai_logs=imp.DEEPAI_PROVIDER_LOGS
+        self.original_devin_db=imp.DEVIN_DB
+        self.original_devin_cache=imp.DEVIN_CACHE_DIR
         imp.DEEPAI_PI_ROOT=self.state/'missing-deepai-pi'
         imp.DEEPAI_PROVIDER_LOGS=self.state/'missing-deepai-logs'
+        imp.DEVIN_DB=self.state/'missing-devin.db'
+        imp.DEVIN_CACHE_DIR=self.state/'missing-devin-cache'
         self.conn=imp.open_ledger()
         self.conn.commit()
         self.manager=q.Quotas(self.state,
@@ -55,6 +59,8 @@ class QuotaAccountTests(unittest.TestCase):
         imp.ANTIGRAVITY_ROOTS=self.original_antigravity_roots
         imp.DEEPAI_PI_ROOT=self.original_deepai_pi
         imp.DEEPAI_PROVIDER_LOGS=self.original_deepai_logs
+        imp.DEVIN_DB=self.original_devin_db
+        imp.DEVIN_CACHE_DIR=self.original_devin_cache
         self.tmp.cleanup()
 
     def runner(self):
@@ -227,6 +233,9 @@ class QuotaAccountTests(unittest.TestCase):
         entries=self.manager._history_windows('codex')
         self.assertLessEqual(len(entries),q.HISTORY_KEEP)
         self.assertEqual(entries[-1]['windows'][0]['resets_at'],NOW+q.HISTORY_KEEP+4)
+        archive=(self.state/q.HISTORY_ARCHIVE_FILE).read_text().splitlines()
+        self.assertEqual(len(archive),5)
+        self.assertEqual(json.loads(archive[0])['windows'][0]['resets_at'],NOW)
 
     def test_ui_carries_new_elements_and_defaults(self):
         from console import quota_ui
@@ -243,10 +252,10 @@ class QuotaAccountTests(unittest.TestCase):
             self.assertIn(label, quota_ui.JS)
             self.assertIn(label, quota_ui.EN)
         self.assertNotIn("T('暂无本地用量记录')", quota_ui.JS)
-        note = '额度按检查更新，用量记录约每 5 秒更新；金额是估算，不代表订阅扣费。'
+        note = '额度按检查更新，用量约每 5 秒更新，金额为估算。'
         self.assertIn(note, quota_ui.HTML)
-        self.assertIn('every 5 seconds', quota_ui.EN[note])
-        self.assertIn('not subscription charges', quota_ui.EN[note])
+        self.assertIn('every ~5s', quota_ui.EN[note])
+        self.assertIn('costs are estimates', quota_ui.EN[note])
 
     def test_import_does_not_backfill_unattributed_history(self):
         self.add_row('old1','codex',None,NOW-90*86400)

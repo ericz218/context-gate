@@ -52,7 +52,7 @@ HTML = r'''
 <div id="todo-note" class="todo-note" role="status" aria-live="polite"></div>
 <form id="todo-add-form" class="todo-add"><input id="todo-new" type="text" maxlength="500" placeholder="添加一条待办，回车保存" aria-label="新待办" autocomplete="off"><button type="submit">添加</button></form>
 <details id="todo-import-box" class="todo-import"><summary>批量导入</summary>
-<p class="muted">每行一条。可直接粘贴 Markdown 清单（- [ ] / - [x]）、编号或圆点列表、todo.txt（x 日期开头为已完成）和 ~~划线~~ 文字；已划线或已勾选的导入后即为已完成，重复内容自动跳过。</p>
+<p class="muted">每行一条，支持 Markdown 清单、编号/圆点列表、todo.txt 与 ~~划线~~；重复项自动跳过。</p>
 <textarea id="todo-import-text" aria-label="批量导入内容" placeholder="- [ ] 整理项目资料&#10;- [x] 完成本周计划&#10;1. 测试新版应用"></textarea>
 <div class="todo-row"><button id="todo-file-pick" type="button">从文件读取</button><input id="todo-file" type="file" accept=".txt,.md,.markdown,.csv" hidden><button id="todo-import-go" type="button">导入</button><span id="todo-import-note" class="muted" role="status"></span></div>
 </details>
@@ -79,7 +79,7 @@ EN = {
     '添加一条待办，回车保存': 'Add a to-do, press Enter to save',
     '添加': 'Add',
     '批量导入': 'Bulk import',
-    '每行一条。可直接粘贴 Markdown 清单（- [ ] / - [x]）、编号或圆点列表、todo.txt（x 日期开头为已完成）和 ~~划线~~ 文字；已划线或已勾选的导入后即为已完成，重复内容自动跳过。': 'One per line. Paste a Markdown task list (- [ ] / - [x]), numbered or bulleted list, todo.txt (a leading “x date” means done) or ~~struck~~ text; struck or ticked lines import as done and duplicates are skipped.',
+    '每行一条，支持 Markdown 清单、编号/圆点列表、todo.txt 与 ~~划线~~；重复项自动跳过。': 'One per line. Supports Markdown checklists, lists, todo.txt, and ~~strikethrough~~; duplicates are skipped.',
     '批量导入内容': 'Bulk import content',
     '从文件读取': 'Read from file',
     '导入': 'Import',

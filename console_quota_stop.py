@@ -3,7 +3,7 @@ Internal desktop protocol pinned to the researched application build.
 Never logs transcript bodies, process arguments, tokens, or environment.
 """
 from pathlib import Path
-import sqlite3,time,json,plistlib,subprocess,ctypes,os,signal,fcntl,uuid
+import copy,sqlite3,time,json,plistlib,subprocess,ctypes,os,signal,fcntl,uuid
 from contextlib import contextmanager
 from concurrent.futures import ThreadPoolExecutor
 from console_quota_ipc import DesktopIPC
@@ -235,19 +235,41 @@ class Protection:
  def __init__(self,state,center,groups,schedules=None,external=None,clock=time.time,timeout=5):
   self.state=Path(state);self.path=self.state/'quota-pauses.json';self.lock_path=self.state/'quota-pauses.lock'
   self.center=center;self.groups=groups;self.schedules=schedules;self.external=external;self.clock=clock;self.timeout=timeout
+  self._read_cache=None
 
  # ---- journal ----
- def _read(self):
+ def _read(self, bypass_cache=False):
   """Read-only. Missing journal is empty and creates nothing; malformed journal raises LedgerError."""
+  try:
+   st=self.path.stat()
+   stamp=(st.st_ino,st.st_mtime_ns,st.st_size)
+  except FileNotFoundError:
+   self._read_cache=None
+   return {'version':1,'cycles':[]}
+  if not bypass_cache:
+   cached=self._read_cache
+   if cached is not None and cached[0]==stamp:
+    return copy.deepcopy(cached[1])
   try:text=self.path.read_text()
-  except FileNotFoundError:return {'version':1,'cycles':[]}
+  except FileNotFoundError:
+   self._read_cache=None
+   return {'version':1,'cycles':[]}
   try:data=json.loads(text)
-  except ValueError:raise LedgerError('journal unreadable')
-  if not isinstance(data,dict) or data.get('version')!=1 or not isinstance(data.get('cycles'),list):raise LedgerError('journal schema')
+  except ValueError:
+   self._read_cache=None
+   raise LedgerError('journal unreadable')
+  if not isinstance(data,dict) or data.get('version')!=1 or not isinstance(data.get('cycles'),list):
+   self._read_cache=None
+   raise LedgerError('journal schema')
   for c in data['cycles']:
-   if not isinstance(c,dict) or c.get('status') not in ('open','closed') or not isinstance(c.get('blockers'),list) or not isinstance(c.get('targets'),list):raise LedgerError('journal schema')
+   if not isinstance(c,dict) or c.get('status') not in ('open','closed') or not isinstance(c.get('blockers'),list) or not isinstance(c.get('targets'),list):
+    self._read_cache=None
+    raise LedgerError('journal schema')
    for t in c['targets']:
-    if not isinstance(t,dict) or t.get('kind') not in ('center','group') or t.get('status') not in TARGET_STATES or t.get('platform') not in PLATFORM_NAMES+('zcode',):raise LedgerError('journal schema')
+    if not isinstance(t,dict) or t.get('kind') not in ('center','group') or t.get('status') not in TARGET_STATES or t.get('platform') not in PLATFORM_NAMES+('zcode',):
+     self._read_cache=None
+     raise LedgerError('journal schema')
+  self._read_cache=(stamp,copy.deepcopy(data))
   return data
 
  @contextmanager
@@ -255,9 +277,10 @@ class Protection:
   self.state.mkdir(parents=True,exist_ok=True,mode=0o700)
   with self.lock_path.open('a') as guard:
    os.chmod(self.lock_path,0o600);fcntl.flock(guard,fcntl.LOCK_EX)
-   data=self._read()
+   data=self._read(bypass_cache=True)
    yield data
    write_private(self.path,data)
+   self._read_cache=None
 
  def _close(self,data):
   for c in data['cycles']:

@@ -164,7 +164,7 @@ CSS = r'''
 '''
 
 HTML = r'''
-<div class="pagehead" data-view="wallet"><h2>模型钱包</h2><p>比较价格和计算预算。余额与交易由你手工登记，不会实际扣款。</p></div>
+<div class="pagehead" data-view="wallet"><h2>模型钱包</h2><p>比较价格、计算预算与手工记账。</p></div>
 <section data-view="wallet"><div id="mw-root"><div class="mw-empty"><p>正在读取本地数据…</p></div></div><p id="mw-toast" role="status" aria-live="polite"></p></section>
 <dialog id="mw-modal" class="modal-backdrop" aria-labelledby="mw-modal-title"><div class="modal-panel"><div class="modal-head"><span id="mw-modal-title"></span><button type="button" data-mw-close aria-label="关闭">×</button></div><div class="modal-body mw-modal-body" id="mw-modal-body" tabindex="0"></div><div class="mw-modal-foot" id="mw-modal-foot" hidden></div></div></dialog>
 '''
@@ -267,14 +267,14 @@ async function patchModel(id,body,msg){try{await api('models/'+enc(id),'PATCH',b
 /* ---------- 总览 ---------- */
 function dashboard(){
   const d=state.dashboard,p=d.periods||{},g=d.groups||{},w=state.wallets;
-  return heading(T('成本与额度总览'),T('目录、预算与账务统一管理。当前环境不会发送真实模型请求。'),`<button type="button" class="mw-small" data-mw-nav="wallets">${T('返回钱包与账本')}</button>`)
+  return heading(T('成本与额度总览'),T('目录、预算与账务统一管理。'),`<button type="button" class="mw-small" data-mw-nav="wallets">${T('返回钱包与账本')}</button>`)
   +`<div class="mw-grid mw-four">`
   +metric(T('可用额度 · USD'),money(d.totalWalletBalanceUSD),`${w.length} ${T('个本地钱包')}${d.walletsMissingExchangeRate?.length?' · '+T('含未配置汇率钱包'):''}`)
   +metric(T('今日支出'),money(p.today?.cost),`${p.today?.requests||0} ${d.simulationIncluded?T('次模拟结算'):T('次结算')}`)
   +metric(T('今日 Tokens'),count(p.today?.tokens),T('仅来自本地用量账本'))
   +metric(T('预计可用天数'),d.estimatedDaysRemaining?compact(d.estimatedDaysRemaining)+' '+T('天'):'—',T('按近 30 天日均消耗估算'))
   +`</div><div class="mw-grid mw-two">`
-  +panel(T('支出概览'),kv(T('近 7 天'),money(p['7d']?.cost))+kv(T('近 30 天'),money(p['30d']?.cost))+kv(T('缓存节省'),money(d.cacheSavings))+`<p class="mw-note">${d.simulationIncluded?T('含用户主动创建的模拟用量；不等于供应商账单。'):T('尚未产生消费。创建钱包后可主动执行一笔模拟预留与结算。')}</p>`)
+  +panel(T('支出概览'),kv(T('近 7 天'),money(p['7d']?.cost))+kv(T('近 30 天'),money(p['30d']?.cost))+kv(T('缓存节省'),money(d.cacheSavings))+`<p class="mw-note">${d.simulationIncluded?T('含模拟用量。'):T('尚未产生消费。创建钱包后可主动执行一笔模拟预留与结算。')}</p>`)
   +panel(T('目录状态'),kv(T('模型条目'),state.models.length)+kv(T('API 服务商数'),providers().length)+kv(T('已启用'),state.models.filter(m=>m.enabled&&!m.hidden).length)+kv(T('价格未确认'),state.models.filter(m=>m.inputPrice==null||m.outputPrice==null).length)+kv(T('目录版本'),esc(state.catalogVersion||'unknown')),btn(T('管理模型 →'),'nav-models','mw-small'))
   +`</div><div class="mw-grid mw-three">`
   +[['modelId',T('常用模型')],['provider',T('常用服务商')],['agentId',T('常用 AI 助手')]].map(([k,title])=>panel(T(title),(g[k]||[]).slice(0,5).map(x=>kv(esc(k==='modelId'?modelName(state.models.find(m=>m.id===x.id)):x.id),money(x.cost))).join('')||empty(T('暂无用量'),T('完成一笔模拟结算后，按模型和服务商统计将在这里显示。')))).join('')
@@ -286,7 +286,7 @@ function dashboard(){
 function calculator(){
   const c=state.calc,m=currentModel(),cache=m?.supportsCache!==false;
   const modes=[['money',T('预算 → Tokens')],['tokens',T('Tokens → 成本')],['requests',T('请求数')]];
-  return heading(T('成本计算器'),T('按统一价格规则计算。结果为估算，不代表实际账单。'),btn(Date.now()<copiedUntil?T('已复制'):T('复制计算摘要'),'share','mw-small')+resetButton())
+  return heading(T('成本计算器'),T('按统一价格规则估算。'),btn(Date.now()<copiedUntil?T('已复制'):T('复制计算摘要'),'share','mw-small')+resetButton())
   +`<p id="mw-draft-status" class="mw-note" role="status"${draftError?'':' hidden'}>${esc(draftError)}</p><div class="mw-calc"><section class="mw-panel"><div class="mw-row">${seg(modes,'data-mw-mode',state.mode)}</div>`
   +`<form id="mw-calc-form" class="mw-form" data-mw-form="calc" style="margin-top:16px">`
   +`<div class="mw-field"><span class="mw-sub">${T('模型与 API 接口')}</span><button type="button" class="mw-pick-model" data-mw-action="picker"><span><span class="mw-name-sm">${esc(modelName(m))}</span><span class="mw-model-id">${esc(m?.apiProvider||'Registry')} · ${esc(m?.id||'')}${state.transient?' · '+esc(T('本次临时模型')):''}</span></span><span aria-hidden="true">⌄</span></button>`
@@ -309,7 +309,7 @@ function calculator(){
   +`</form></section><div id="mw-calc-result">${resultView(state.result)}</div></div>`;
 }
 function resultView(r){
-  if(!r)return panel(T('计算结果'),empty(T('估算你的下一次工作负载'),T('选择模型、设置预算与使用比例，然后计算。')+'<br>'+T('未知价格将显示明确错误，绝不会当作免费。')));
+  if(!r)return panel(T('计算结果'),empty(T('估算你的下一次工作负载'),T('选择模型、设置预算与使用比例，然后计算。')+'<br>'+T('未知价格直接报错，不算免费。')));
   const token=state.mode!=='tokens',hero=state.mode==='requests'?count(r.estimatedRequests)+' '+T('次'):token?count(r.totalTokens)+' Tokens':money(r.displayCost??r.totalCost,r.currency);
   return `<section class="mw-panel"><div class="mw-hero"><span class="tag prepared">${T('估算')}</span><div class="mw-hv">${hero}</div><p class="mw-sub">${esc(modelName(currentModel()))} · ${esc(r.provider)}</p></div>`
   +kv(T('预算'),money(r.budget,r.currency))+kv(T('每百万 tokens 的估算费用 · 美元'),money(r.effectiveCostPerMillion))+kv(T('总 Tokens'),count(r.totalTokens))+kv(T('输入 / 输出'),count(r.inputTokens)+' / '+count(r.outputTokens))+kv(T('未缓存输入'),count(r.uncachedInputTokens))+kv(T('缓存读取 / 写入'),count(r.cacheReadTokens)+' / '+count(r.cacheWriteTokens))
@@ -413,7 +413,7 @@ async function catalogUpdate(){const r=await api('catalog/update','POST');await 
 async function shareCalc(){
   readCalc();
   const m=currentModel(),c=state.calc;
-  const text=`${T('模型：')}${modelName(m)}（${m?.id||T('未选择')}）；${T('预算')} ${c.budget} ${c.currency}；${T('输入/输出')} ${c.input}%/${c.output}%；${T('缓存命中')} ${c.cache}%。${T('本地估算，不代表实际账单。')}`;
+  const text=`${T('模型：')}${modelName(m)}（${m?.id||T('未选择')}）；${T('预算')} ${c.budget} ${c.currency}；${T('输入/输出')} ${c.input}%/${c.output}%；${T('缓存命中')} ${c.cache}%。${T('本地估算。')}`;
   try{await navigator.clipboard.writeText(text);copiedUntil=Date.now()+2000;clearTimeout(copyTimer);const button=qs('#mw-root [data-mw-action=share]');if(button)button.textContent=T('已复制');copyTimer=setTimeout(()=>{copiedUntil=0;const b=qs('#mw-root [data-mw-action=share]');if(b)b.textContent=T('复制计算摘要')},2000);toast(T('计算摘要已复制'))}
   catch{copiedUntil=0;clearTimeout(copyTimer);const b=qs('#mw-root [data-mw-action=share]');if(b)b.textContent=T('复制计算摘要');showModal(T('复制计算摘要'),`<textarea readonly rows="4" aria-label="${esc(T('计算摘要'))}" style="width:100%">${esc(text)}</textarea>`)}
 }
@@ -477,7 +477,7 @@ async function detail(id){
 }
 function customModel(m={}){
   modalKind='custom';
-  showModal(m.id?T('编辑自定义模型'):T('新建自定义模型'),`<form id="mw-custom-form" data-mw-form="custom" class="mw-form-grid">${field(T('模型名称'),'name',m.displayName||m.name||'','text','required')}${field(T('开发者'),'creator',m.creator||'Custom')}${field(T('API 服务商'),'apiProvider',m.apiProvider||'Custom','text','required')}${select(T('币种'),'currency',['USD','CAD','CNY'].map(x=>option(x,x,m.currency||'USD')).join(''))}${field(T('输入 / 1M'),'inputPrice',m.inputPrice??'','number','min="0" step="any"')}${field(T('输出 / 1M'),'outputPrice',m.outputPrice??'','number','min="0" step="any"')}${field(T('缓存读取 / 1M'),'cacheReadPrice',m.cacheReadPrice??'','number','min="0" step="any"')}${field(T('缓存写入 / 1M'),'cacheWritePrice',m.cacheWritePrice??'','number','min="0" step="any"')}${field(T('上下文窗口'),'contextWindow',m.contextWindow??'','number','min="0"')}<div class="mw-field mw-span2"><span class="mw-sub">${T('能力')}</span><div class="mw-row">${[['supportsCache',T('缓存')],['supportsCoding',T('编程')],['supportsReasoning',T('推理')],['supportsTools',T('工具')],['supportsVision',T('视觉')]].map(([k,v])=>`<label class="mw-check"><input type="checkbox" name="${k}"${m[k]?' checked':''}>${v}</label>`).join('')}</div></div><div class="mw-field mw-span2"><label for="mw-f-notes">${T('备注')}</label><textarea id="mw-f-notes" name="notes">${esc(m.notes||'')}</textarea></div></form><p class="mw-note">${T('留空的价格保存为 Unknown，不会当作 $0。自定义价格仅表示你的配置。')}</p>`,
+  showModal(m.id?T('编辑自定义模型'):T('新建自定义模型'),`<form id="mw-custom-form" data-mw-form="custom" class="mw-form-grid">${field(T('模型名称'),'name',m.displayName||m.name||'','text','required')}${field(T('开发者'),'creator',m.creator||'Custom')}${field(T('API 服务商'),'apiProvider',m.apiProvider||'Custom','text','required')}${select(T('币种'),'currency',['USD','CAD','CNY'].map(x=>option(x,x,m.currency||'USD')).join(''))}${field(T('输入 / 1M'),'inputPrice',m.inputPrice??'','number','min="0" step="any"')}${field(T('输出 / 1M'),'outputPrice',m.outputPrice??'','number','min="0" step="any"')}${field(T('缓存读取 / 1M'),'cacheReadPrice',m.cacheReadPrice??'','number','min="0" step="any"')}${field(T('缓存写入 / 1M'),'cacheWritePrice',m.cacheWritePrice??'','number','min="0" step="any"')}${field(T('上下文窗口'),'contextWindow',m.contextWindow??'','number','min="0"')}<div class="mw-field mw-span2"><span class="mw-sub">${T('能力')}</span><div class="mw-row">${[['supportsCache',T('缓存')],['supportsCoding',T('编程')],['supportsReasoning',T('推理')],['supportsTools',T('工具')],['supportsVision',T('视觉')]].map(([k,v])=>`<label class="mw-check"><input type="checkbox" name="${k}"${m[k]?' checked':''}>${v}</label>`).join('')}</div></div><div class="mw-field mw-span2"><label for="mw-f-notes">${T('备注')}</label><textarea id="mw-f-notes" name="notes">${esc(m.notes||'')}</textarea></div></form><p class="mw-note">${T('留空记为 Unknown，不按 $0 算。')}</p>`,
   `<button type="button" data-mw-custom-save="transient">${T('仅本次计算')}</button><button type="button" data-mw-custom-save="calculate">${T('保存并计算')}</button><button type="button" class="mw-primary" data-mw-custom-save="save">${T('保存')}</button>`);
 }
 async function saveCustom(mode){
@@ -493,7 +493,7 @@ async function saveCustom(mode){
 }
 function priceOverride(id){
   const m=state.models.find(x=>x.id===id);modalKind='override';
-  showModal(T('本地价格覆盖'),`<form id="mw-override-form" data-mw-form="override" class="mw-form"><p class="mw-note">${T('覆盖只修改账户配置，官方目录与历史账单保持原价格版本。')}</p><div class="mw-form-grid">${['inputPrice','outputPrice','cacheReadPrice','cacheWritePrice'].map(k=>field(T({inputPrice:'输入价格',outputPrice:'输出价格',cacheReadPrice:'缓存读取价格',cacheWritePrice:'缓存写入价格'}[k]),k,m?.priceOverride?.[k]??m?.[k]??'','number','min="0" step="any"')).join('')}</div></form>`,
+  showModal(T('本地价格覆盖'),`<form id="mw-override-form" data-mw-form="override" class="mw-form"><p class="mw-note">${T('仅修改本地配置，不影响官方目录与历史记录。')}</p><div class="mw-form-grid">${['inputPrice','outputPrice','cacheReadPrice','cacheWritePrice'].map(k=>field(T({inputPrice:'输入价格',outputPrice:'输出价格',cacheReadPrice:'缓存读取价格',cacheWritePrice:'缓存写入价格'}[k]),k,m?.priceOverride?.[k]??m?.[k]??'','number','min="0" step="any"')).join('')}</div></form>`,
   `<button type="button" data-mw-official-price="${esc(id)}">${T('使用官方价格')}</button><button type="button" class="mw-primary" data-mw-save-override="${esc(id)}">${T('保存覆盖')}</button>`);
 }
 async function saveOverride(id){
@@ -592,7 +592,7 @@ function walletForm(w){
   +field(T('可用模型 ID（逗号分隔，留空=不限）'),'eligibleModels',(w?.eligibleModels||[]).join(', '))
   +limitField(T('单次上限（钱包币种）'),'perRequest')+limitField(T('日上限'),'daily')+limitField(T('周上限'),'weekly')+limitField(T('月上限'),'monthly')
   +`<div class="mw-field mw-span2"><label for="mw-f-notes">${T('备注')}</label><textarea id="mw-f-notes" name="notes">${esc(w?.notes||'')}</textarea></div>`
-  +`</div>${edit?`<p class="mw-note">${T('余额请用「余额调整」修改；币种与初始额度创建后不可改。')}</p>`:`<p class="mw-note">${T('手工登记不会连接 Provider，余额来源标记为 MANUAL。')}</p>`}</form>`;
+  +`</div>${edit?`<p class="mw-note">${T('余额请用「余额调整」修改；币种与初始额度创建后不可改。')}</p>`:`<p class="mw-note">${T('手工登记，余额来源记为 MANUAL。')}</p>`}</form>`;
   showModal(edit?`${T('编辑钱包')} · ${esc(w.name)}`:T('新建手工钱包'),body,`<button type="button" data-mw-close>${T('取消')}</button><button class="mw-primary" type="submit" form="mw-wallet-form">${T('保存')}</button>`);
 }
 async function saveWallet(f){
@@ -712,7 +712,7 @@ function stepView(s){
   }else if(s.step==='reserve'){
     rows=kv(T('状态'),esc(d.state||'—'))+kv(T('钱包'),walletName(d.walletId))+kv(T('预留金额'),money(d.reservedAmount,d.currency))+kv(T('汇率（币种 / 1 USD）'),esc(d.exchangeRate||'—'));
   }else if(s.step==='settle'||s.step==='settle-missing'){
-    if(d.state==='USAGE_UNKNOWN')rows=kv(T('状态'),'<span class="tag pending">USAGE_UNKNOWN</span>')+`<div class="mw-callout warn">${T('未结算：没有 Usage，预留保留待对账，不按预估费用扣款。')}</div>`;
+    if(d.state==='USAGE_UNKNOWN')rows=kv(T('状态'),'<span class="tag pending">USAGE_UNKNOWN</span>')+`<div class="mw-callout warn">${T('未结算：无 Usage，保留预留待对账。')}</div>`;
     else rows=kv(T('状态'),esc(d.state||'—'))+kv(T('类型'),'<span class="tag pending">SIMULATED</span>')+kv(T('实际成本 · USD'),money(d.actualCost,'USD'))+kv(T('扣款'),money(d.chargedAmount,d.currency))+kv(T('缓存节省 · USD'),money(d.cacheSavings,'USD'))+kv(T('输入 / 输出'),`${count(d.inputTokens)} / ${count(d.outputTokens)}`);
   }else if(s.step==='release'){
     rows=kv(T('状态'),esc(d.state||'—'))+kv(T('释放金额'),money(d.reservedAmount,d.currency));
@@ -724,7 +724,7 @@ function stepView(s){
 function simResultView(){
   const S=state.sim;
   if(!S||!S.steps.length)return panel(T('模拟结果'),empty(T('尚未执行'),T('按 1 → 2 → 3 → 4 的顺序执行，也可以只运行其中一步。结果显示预算、预留、结算与释放的金额和钱包状态。')));
-  return panel(`${T('模拟结果')} · SIMULATION`,`<p class="mw-note">requestId：<code>${esc(S.requestId)}</code> · ${T('仅本地账本模拟，不调用外部模型')}</p>${S.steps.map(stepView).join('<hr>')}`);
+  return panel(`${T('模拟结果')} · SIMULATION`,`<p class="mw-note">requestId：<code>${esc(S.requestId)}</code> · ${T('仅本地模拟')}</p>${S.steps.map(stepView).join('<hr>')}`);
 }
 function routeView(){
   const R=state.routeResult;
@@ -749,15 +749,15 @@ function contextgate(){
   const modelOpts=enabled.map(m=>option(m.id,`${modelName(m)} · ${m.apiProvider||''}`,c.modelId)).join('')||option('',T('没有可用模型'));
   const walletOpts=option('',T('自动选择（按钱包策略）'),c.walletId)+state.wallets.map(w=>option(w.id,`${w.name} · ${w.currency} ${w.availableBalance}`,c.walletId)).join('');
   const sb=(k,l)=>`<button type="button" data-mw-sim="${k}">${l}</button>`;
-  return heading(T('路由模拟'),T('独立模拟：未接入真实 ContextGate，不调用外部模型，不产生真实账单。'),`<button type="button" class="mw-small" data-mw-nav="wallets">${T('返回钱包与账本')}</button>`)
-  +`<div class="mw-callout warn"><strong>${T('独立模拟环境')}</strong>：${T('这里的路由与账务只在本机数据库中模拟，未接入真实 ContextGate，不会调用任何外部模型或 Provider。模拟记录标记为 SIMULATED。')}</div>`
+  return heading(T('路由模拟'),T('本机独立模拟，不调用外部模型。'),`<button type="button" class="mw-small" data-mw-nav="wallets">${T('返回钱包与账本')}</button>`)
+  +`<div class="mw-callout warn"><strong>${T('独立模拟环境')}</strong>：${T('路由与账务仅在本机模拟，记录标记为 SIMULATED。')}</div>`
   +`<div class="mw-calc"><section class="mw-panel"><form id="mw-ctx-form" data-mw-form="ctx" class="mw-form"><div class="mw-form-grid">${select(T('模型'),'modelId',modelOpts)}${select(T('钱包'),'walletId',walletOpts)}</div>`
   +`<div class="mw-form-grid">${field(T('requestId（同一 ID 参数必须一致）'),'requestId',c.requestId,'text','required maxlength="120" autocomplete="off"')}<div class="mw-field" style="align-self:end"><button type="button" class="mw-small" data-mw-sim="new-id">${T('生成新 requestId')}</button></div></div>`
   +`<div class="mw-form-grid">${field(T('预估输入 Tokens'),'input',c.input,'number','min="0" step="1" required')}${field(T('预估输出 Tokens'),'output',c.output,'number','min="0" step="1" required')}${field(T('预估缓存命中率 %'),'cache',c.cache,'number','min="0" max="100" step="any"')}</div>`
   +`<hr><h3>${T('本次用量（整数 tokens）')}</h3>`
   +`<div class="mw-form-grid">${field(T('实际输入 Tokens'),'actualInput',c.actualInput,'number','min="0" step="1"')}${field(T('实际输出 Tokens'),'actualOutput',c.actualOutput,'number','min="0" step="1"')}${field(T('实际缓存读取 Tokens（可留空）'),'actualCacheRead',c.actualCacheRead,'number','min="0" step="1"')}${field(T('退款金额（留空=全额剩余 · 钱包币种）'),'refundAmount',c.refundAmount,'text','pattern="[0-9]+(\\.[0-9]+)?" inputmode="decimal"')}</div>`
   +`<hr><div class="mw-presets" style="margin-top:0">${sb('check',T('1 预算检查'))}${sb('reserve',T('2 预留'))}${sb('settle',T('3 模拟结算（带 Usage）'))}${sb('settle-missing',T('3′ 模拟缺失 Usage'))}${sb('release',T('4a 释放预留'))}${sb('refund',T('4b 退款'))}</div>`
-  +`<p class="mw-note">${T('步骤 3′ 演示「无 Usage 不按预估结算」：预留保持不变。')}</p></form></section><div id="mw-sim-result">${simResultView()}</div></div>`
+  +`<p class="mw-note">${T('步骤 3′：无 Usage 时不结算，预留保持不变。')}</p></form></section><div id="mw-sim-result">${simResultView()}</div></div>`
   +panel(T('路由预览（只读，不预留）'),`<form id="mw-route-form" data-mw-form="route" class="mw-tools" style="margin-bottom:12px">${select(T('路由策略'),'strategy',routeStrategies().map(([v,l])=>option(v,l,'CHEAPEST_FIRST')).join(''))}<button type="submit" class="mw-small">${T('运行路由模拟')}</button></form><div id="mw-route-result">${routeView()}</div>`);
 }
 
@@ -766,13 +766,13 @@ function settings(){
   const s=state.settings,r=s.exchangeRates||{},g=s.costGuard||{},al=s.alerts||{};
   const display=panel(T('显示'),`<form data-mw-form="appearance" class="mw-form"><div class="mw-form-grid">${select(T('数字格式'),'numberFormat',[['compact',T('紧凑（1.2K）')],['full',T('完整数字')]].map(([v,l])=>option(v,l,s.numberFormat||'compact')).join(''))}</div><div class="mw-actions"><button class="mw-primary" type="submit">${T('保存显示')}</button></div></form>`);
   const moneyDefaults=panel(T('默认计算参数'),`<form data-mw-form="money" class="mw-form"><div class="mw-form-grid">${select(T('默认货币'),'defaultCurrency',['USD','CAD','CNY'].map(x=>option(x,x,s.defaultCurrency||'USD')).join(''))}${field(T('默认预算'),'defaultBudget',s.defaultBudget??'100','number','min="0" step="any" required')}${field(T('默认输入占比（0–1）'),'defaultInputRatio',s.defaultInputRatio??'0.8','number','min="0" max="1" step="any" required')}${field(T('默认输出占比（0–1）'),'defaultOutputRatio',s.defaultOutputRatio??'0.2','number','min="0" max="1" step="any" required')}${field(T('默认缓存命中率（0–1）'),'defaultCacheRatio',s.defaultCacheRatio??'0.9','number','min="0" max="1" step="any" required')}</div><p class="mw-note">${T('输入与输出占比之和必须为 1。')}</p><div class="mw-actions"><button class="mw-primary" type="submit">${T('保存计算参数')}</button></div></form>`);
-  const rates=panel(T('汇率（手工填写）'),`<form data-mw-form="rates" class="mw-form"><div class="mw-form-grid">${field(T('CAD：1 USD 等于多少 CAD'),'CAD',r.CAD??'','number','min="0" step="any"')}${field(T('CNY：1 USD 等于多少 CNY'),'CNY',r.CNY??'','number','min="0" step="any"')}</div><p class="mw-note">${T('自动汇率来源：')}${esc(s.exchangeRateSource||'UNAVAILABLE')}${s.exchangeRateUpdatedAt?`，${T('更新于')} ${date(s.exchangeRateUpdatedAt)}`:''}。${T('留空表示未配置，依赖该币种的计算会明确报错，不会按 0 计算。')}</p><div class="mw-actions"><button class="mw-primary" type="submit">${T('保存汇率')}</button></div></form>`);
+  const rates=panel(T('汇率（手工填写）'),`<form data-mw-form="rates" class="mw-form"><div class="mw-form-grid">${field(T('CAD：1 USD 等于多少 CAD'),'CAD',r.CAD??'','number','min="0" step="any"')}${field(T('CNY：1 USD 等于多少 CNY'),'CNY',r.CNY??'','number','min="0" step="any"')}</div><p class="mw-note">${T('自动汇率来源：')}${esc(s.exchangeRateSource||'UNAVAILABLE')}${s.exchangeRateUpdatedAt?`，${T('更新于')} ${date(s.exchangeRateUpdatedAt)}`:''}。${T('留空即未配置，相关计算会报错。')}</p><div class="mw-actions"><button class="mw-primary" type="submit">${T('保存汇率')}</button></div></form>`);
   const guard=panel(T('成本保护'),`<form data-mw-form="guard" class="mw-form"><div class="mw-form-grid">${select(T('超过阈值时'),'mode',[['BLOCK',T('阻断请求')],['REQUIRE_APPROVAL',T('需人工批准')]].map(([v,l])=>option(v,l,g.mode||'BLOCK')).join(''))}${field(T('单次请求成本阈值 · USD（留空=关闭）'),'threshold',g.threshold??'','number','min="0" step="any"')}</div><div class="mw-actions"><button class="mw-primary" type="submit">${T('保存成本保护')}</button></div></form>`);
   const walletDefaults=panel(T('钱包默认与提醒'),`<form data-mw-form="walletDefaults" class="mw-form"><div class="mw-form-grid">${select(T('钱包选择策略'),'walletStrategy',[['MANUAL_PRIORITY',T('手工优先级')],['SOONEST_EXPIRY_FIRST',T('最快到期优先')],['USE_EXPIRING_CREDITS_FIRST',T('即将过期额度优先')],['HIGHEST_BALANCE_FIRST',T('余额最多优先')]].map(([v,l])=>option(v,l,s.walletStrategy||'MANUAL_PRIORITY')).join(''))}${select(T('后端失败模式'),'failMode',[['FAIL_CLOSED',T('失败关闭（默认）')],['FAIL_OPEN',T('失败开放')]].map(([v,l])=>option(v,l,s.failMode||'FAIL_CLOSED')).join(''))}${field(T('即将到期提醒天数'),'creditsExpiringDays',al.creditsExpiringDays??30,'number','min="1" step="1" required')}</div><div class="mw-actions"><button class="mw-primary" type="submit">${T('保存钱包默认')}</button></div></form>`);
-  const data=panel(T('导入 / 导出 / 模型目录'),`<div class="mw-two"><div><h3>${T('导出')}</h3><p class="mw-note">${T('导出自定义模型、收藏与隐藏设置、钱包配置（不含余额）、设置、用量与账本。文件只保存在你的本机，请妥善保管。')}</p><button type="button" data-mw-action="settings-export">${T('导出 JSON')}</button></div><div><h3>${T('导入')}</h3><div class="mw-field"><label for="mw-import-file">${T('选择 JSON 文件（不超过 2 MB）')}</label><input id="mw-import-file" type="file" accept="application/json,.json"></div><p class="mw-note">${T('导入不会还原钱包余额或账本；余额需重新手工登记。')}</p><button type="button" data-mw-action="settings-import">${T('导入 JSON')}</button></div></div><hr><h3>${T('模型目录')}</h3><p class="mw-note">${T('当前目录版本')} ${esc(state.catalogVersion||'unknown')}。${T('只导入随包附带的已验证目录，不接受任意 URL。')}</p><button type="button" data-mw-action="catalog-update">${T('更新目录')}</button>`);
+  const data=panel(T('导入 / 导出 / 模型目录'),`<div class="mw-two"><div><h3>${T('导出')}</h3><p class="mw-note">${T('导出自定义模型、钱包配置（不含余额）、设置、用量与账本，保存到本机。')}</p><button type="button" data-mw-action="settings-export">${T('导出 JSON')}</button></div><div><h3>${T('导入')}</h3><div class="mw-field"><label for="mw-import-file">${T('选择 JSON 文件（不超过 2 MB）')}</label><input id="mw-import-file" type="file" accept="application/json,.json"></div><p class="mw-note">${T('导入不会还原钱包余额或账本；余额需重新手工登记。')}</p><button type="button" data-mw-action="settings-import">${T('导入 JSON')}</button></div></div><hr><h3>${T('模型目录')}</h3><p class="mw-note">${T('当前目录版本')} ${esc(state.catalogVersion||'unknown')}。${T('仅导入内置目录。')}</p><button type="button" data-mw-action="catalog-update">${T('更新目录')}</button>`);
   const meta=resetMeta();
   const resetPanel=panel(T('清除记录（需要输入 RESET 确认）'),`<div class="mw-two">${Object.keys(meta).map(k=>`<div class="mw-field"><button type="button" class="mw-danger" data-mw-reset="${k}">${esc(meta[k][0])}</button><p class="mw-note">${esc(meta[k][1])}</p></div>`).join('')}</div>`);
-  return heading(T('设置'),T('本地偏好、计算默认值、手工汇率与数据管理。所有修改仅作用于本机模拟。'))
+  return heading(T('设置'),T('本地偏好、计算默认值、汇率与数据管理。'))
   +`<div class="mw-settings-list">${display}${moneyDefaults}${rates}${guard}${walletDefaults}${data}</div>`+resetPanel;
 }
 async function saveSettings(kind,f){
@@ -796,7 +796,7 @@ async function exportConfig(){
   a.href=url;a.download=`model-wallet-export-${new Date().toISOString().slice(0,10)}.json`;
   document.body.appendChild(a);a.click();a.remove();
   setTimeout(()=>URL.revokeObjectURL(url),1000);
-  toast(T('配置已导出（含本地账本，请妥善保管）'));
+  toast(T('配置已导出'));
 }
 async function importConfig(){
   const file=qs('#mw-import-file')?.files?.[0];
@@ -810,7 +810,7 @@ async function importConfig(){
 function resetConfirm(target){
   const meta=resetMeta()[target];if(!meta)return;
   modalKind='reset';
-  showModal(`${T('确认')}：${esc(meta[0])}`,`<div class="mw-callout error">${esc(meta[1])}</div><form id="mw-reset-form" data-mw-form="reset" data-mw-target="${esc(target)}" class="mw-form"><div class="mw-field"><label for="mw-f-confirmation">${T('输入 RESET 以确认')}</label><input id="mw-f-confirmation" name="confirmation" autocomplete="off" required aria-describedby="mw-reset-note"></div><p id="mw-reset-note" class="mw-note">${T('为安全起见，所有重置都需要二次确认。')}</p></form>`,
+  showModal(`${T('确认')}：${esc(meta[0])}`,`<div class="mw-callout error">${esc(meta[1])}</div><form id="mw-reset-form" data-mw-form="reset" data-mw-target="${esc(target)}" class="mw-form"><div class="mw-field"><label for="mw-f-confirmation">${T('输入 RESET 以确认')}</label><input id="mw-f-confirmation" name="confirmation" autocomplete="off" required aria-describedby="mw-reset-note"></div><p id="mw-reset-note" class="mw-note">${T('重置需要二次确认。')}</p></form>`,
   `<button type="button" data-mw-close>${T('取消')}</button><button type="submit" form="mw-reset-form" class="mw-danger" id="mw-reset-submit" disabled>${T('确认重置')}</button>`);
 }
 async function resetSubmit(f){
@@ -998,7 +998,7 @@ window.loadWallet=loadWallet;
 
 EN = {
  "模型钱包": "Model Wallet",
- "比较价格和计算预算。余额与交易由你手工登记，不会实际扣款。": "Cost calculation, model price catalog and wallet ledger. Local simulation only: no real calls or deductions.",
+ "比较价格、计算预算与手工记账。": "Compare prices, calculate budgets, and track manual balances.",
  "正在读取本地数据…": "Loading local data…",
  " · 已过期": " · expired",
  "+ 新建钱包": "+ New wallet",
@@ -1022,7 +1022,7 @@ EN = {
  "Input 与 Output 占比之和必须为 1。": "Input and output shares must sum to 1.",
  "JSON 解析失败": "JSON parse failed",
  "Registry 状态": "Registry status",
- "Registry、预算与账务统一管理。当前环境不会发送真实模型请求。": "Registry, budgets and ledgers in one place. This environment never sends real model requests.",
+ "Registry、预算与账务统一管理。": "Manage registry, budgets, and ledgers in one place.",
  "Tokens 最多": "Most tokens",
  "requestId（同一 ID 参数必须一致）": "requestId (same ID, same parameters required)",
  "三项总计须为 100%，未知 cache-write 价格会阻止对应计费。": "The three shares must total 100%. An unknown cache-write price blocks the charge.",
@@ -1035,7 +1035,7 @@ EN = {
  "个钱包 30 天内到期": "wallet(s) expiring within 30 days",
  "个隐藏": "hidden",
  "临时模型仅用于本次计算": "Temporary model used for this calculation only",
- "为安全起见，所有重置都需要二次确认。": "For safety, every reset needs a second confirmation.",
+ "重置需要二次确认。": "Resets require confirmation.",
  "仅收藏": "Favorites only",
  "简短介绍": "Intro",
  "综合参考价 · 每百万 Tokens": "Blended price · per 1M tokens",
@@ -1044,7 +1044,7 @@ EN = {
  "缓存写": "cache write",
  "计费备注": "Billing notes",
  "你的价格覆盖": "Your price override",
- "仅本地账本模拟，不调用外部模型": "Local ledger simulation only; no external model is called",
+ "仅本地模拟": "Local simulation only",
  "仅本次计算": "Calculate only",
  "仅来自本地 Usage Ledger": "From the local usage ledger only",
  "今日 Tokens": "Tokens today",
@@ -1113,7 +1113,7 @@ EN = {
  "取消选择": "Clear selection",
  "变动前": "Before",
  "变动后": "After",
- "只导入随包附带的已验证目录，不接受任意 URL。": "Imports only the verified catalog bundled with the app. Arbitrary URLs are not accepted.",
+ "仅导入内置目录。": "Imports the bundled catalog only.",
  "可用 Provider（逗号分隔，留空=按映射）": "Eligible providers (comma-separated; blank = by mapping)",
  "可用余额": "Available balance",
  "可用余额（已扣除预留）": "Available balance (after reservations)",
@@ -1122,12 +1122,12 @@ EN = {
  "同一工作负载，一次比较": "Same workload, compared at once",
  "后端失败模式": "Backend failure mode",
  "含未配置汇率钱包": "includes wallets without an FX rate",
- "含用户主动创建的模拟用量；不等于供应商账单。": "Includes simulated usage you created. Not an official provider bill.",
+ "含模拟用量。": "Includes simulated usage.",
  "启用": "Enabled",
  "周上限 Weekly": "Weekly limit",
  "在 Calculator 使用": "Use in calculator",
  "在「路由模拟」完成一次预留与结算，或在钱包中做一次余额调整后，流水会出现在这里。": "Run one reservation and settlement in “Routing simulation”, or adjust a wallet balance; entries appear here.",
- "在同一 Pricing Engine 中计算。ESTIMATE 结果不代表实际账单。": "Calculated in the same Pricing Engine. ESTIMATE results are not an actual bill.",
+ "在同一 Pricing Engine 中估算。": "Estimated in the same Pricing Engine.",
  "在模型目录中勾选 2–10 个模型，再点击「加入对比」。": "Select 2–10 models in the catalog, then click “Add to compare”.",
  "在模型目录收藏模型，或换一个筛选。": "Favorite models in the catalog, or change the filter.",
  "均衡": "Balanced",
@@ -1159,7 +1159,7 @@ EN = {
  "导入完成": "Import complete",
  "导出": "Export",
  "导出 JSON": "Export JSON",
- "导出自定义模型、收藏与隐藏设置、钱包配置（不含余额）、设置、用量与账本。文件只保存在你的本机，请妥善保管。": "Exports custom models, favorite and hidden settings, wallet config (no balances), settings, usage and ledgers. The file stays on this machine; keep it safe.",
+ "导出自定义模型、钱包配置（不含余额）、设置、用量与账本，保存到本机。": "Exports custom models, wallet config (no balances), settings, usage, and ledgers locally.",
  "将预留": "To reserve",
  "尚未产生消费。创建钱包后可主动执行一笔模拟预留与结算。": "No spend yet. After creating a wallet you can run one simulated reservation and settlement.",
  "尚未执行": "Not run yet",
@@ -1210,10 +1210,10 @@ EN = {
  "所有钱包": "All wallets",
  "手动预算": "Manual budget",
  "手工优先级": "Manual priority",
- "手工登记不会连接 Provider，余额来源标记为 MANUAL。": "Manual entries do not connect to a provider. The balance source is marked MANUAL.",
+ "手工登记，余额来源记为 MANUAL。": "Manual entry; balance source is marked MANUAL.",
  "手工记录": "Manual",
  "手工钱包": "Manual wallet",
- "手工钱包的余额由你维护，标记为 MANUAL 或 ESTIMATED，不代表 Provider 官方余额；本页不发起真实请求。": "Balances are maintained by you and marked MANUAL or ESTIMATED. They are not official provider balances. This page sends no real requests.",
+ "手工钱包余额由你维护，标记为 MANUAL 或 ESTIMATED。": "Manual wallet balances are maintained by you and marked MANUAL or ESTIMATED.",
  "扣款": "Charged",
  "批量操作已完成": "Bulk action complete",
  "按 1 → 2 → 3 → 4 的顺序执行，也可以只运行其中一步。结果显示预算、预留、结算与释放的金额和钱包状态。": "Run in order 1 → 2 → 3 → 4, or run a single step. Results show budget, reserve, settle and release amounts and wallet state.",
@@ -1266,16 +1266,16 @@ EN = {
  "未接入官方余额来源": "No official balance source connected",
  "未知": "Unknown",
  "未知价格": "Unknown price",
- "未知价格将显示明确错误，绝不会当作免费。": "Unknown prices show a clear error and are never treated as free.",
+ "未知价格直接报错，不算免费。": "Unknown prices return an error instead of $0.",
  "未知来源": "Unknown source",
  "未知模拟步骤": "Unknown simulation step",
  "未知设置分组": "Unknown settings group",
- "未结算：没有 Usage，预留保留待对账，不按预估费用扣款。": "Not settled: no usage. The reservation is kept for reconciliation and is not charged at the estimate.",
+ "未结算：无 Usage，保留预留待对账。": "Unsettled: no usage; reservation kept for reconciliation.",
  "未选择": "not selected",
  "未验证": "Not verified",
  "本地价格覆盖": "Local price override",
- "本地估算，不代表实际账单。": "Local estimate, not an actual bill.",
- "本地偏好、计算默认值、手工汇率与数据管理。所有修改仅作用于本机模拟。": "Local preferences, calculation defaults, manual FX and data management. All changes apply only to this local simulation.",
+ "本地估算。": "Local estimate.",
+ "本地偏好、计算默认值、汇率与数据管理。": "Local preferences, calculation defaults, FX rates, and data management.",
  "本次临时模型": "temporary model for this calculation",
  "条件价格": "Conditional price",
  "模型": "Model",
@@ -1295,7 +1295,7 @@ EN = {
  "次结算": "settlements",
  "正在读取账本…": "Reading the ledger…",
  "正在调用统一 Pricing Engine…": "Calling the unified Pricing Engine…",
- "步骤 3′ 演示「无 Usage 不按预估结算」：预留保持不变。": "Step 3′ shows “no usage, no estimate-based settlement”. The reservation stays unchanged.",
+ "步骤 3′：无 Usage 时不结算，预留保持不变。": "Step 3′: skips settlement without usage; reservation stays unchanged.",
  "比值": "Ratio",
  "汇率（币种 / 1 USD）": "FX rate (currency per 1 USD)",
  "汇率（手工填写）": "FX rates (manual)",
@@ -1306,19 +1306,19 @@ EN = {
  "清空": "Clear",
  "清除筛选": "Clear filters",
  "清除隐藏、启用、收藏与价格覆盖；自定义模型保留。": "Clears hidden, enabled, favorite and price-override settings. Custom models are kept.",
- "点击「+ 新建钱包」登记一笔额度：Provider、初始额度、币种与到期日。手工登记的余额会标记为 MANUAL，不会被当作实时余额。": "Click “+ New wallet” to register a credit: provider, initial credit, currency and expiry. Manual balances are marked MANUAL and never treated as live balances.",
+ "点击「+ 新建钱包」登记额度，余额标记为 MANUAL。": "Click “+ New wallet” to add credits; balances are marked MANUAL.",
  "版本状态": "Version status",
  "状态": "Status",
  "独立模拟环境": "Standalone simulation",
- "独立模拟：未接入真实 ContextGate，不调用外部模型，不产生真实账单。": "Standalone simulation: not connected to a real ContextGate. No external model is called and no real bill is produced.",
+ "本机独立模拟，不调用外部模型。": "Local standalone simulation; no external model calls.",
  "生成新 requestId": "New requestId",
  "用量与账本": "Usage and ledger",
  "用量扣款": "Usage charge",
  "用量记录": "Usage records",
  "用量账本": "Usage ledger",
  "用量账本 ↗": "Usage ledger ↗",
- "留空的价格保存为 Unknown，不会当作 $0。自定义价格仅表示你的配置。": "Blank prices are saved as Unknown, never as $0. Custom prices only reflect your configuration.",
- "留空表示未配置，依赖该币种的计算会明确报错，不会按 0 计算。": "Blank means not configured. Calculations that depend on that currency show a clear error instead of using 0.",
+ "留空记为 Unknown，不按 $0 算。": "Blank prices are saved as Unknown, not $0.",
+ "留空即未配置，相关计算会报错。": "Blank means unconfigured; calculations using this currency will error.",
  "目录已更新：": "Catalog updated: ",
  "目录版本": "Catalog version",
  "相同预算、比例与 Cache 条件。未知价格保留明确错误。": "Same budget, ratio and cache conditions. Unknown prices keep a clear error.",
@@ -1351,7 +1351,7 @@ EN = {
  "表格": "Table",
  "被拒绝的候选": "Rejected candidates",
  "被拒绝的钱包": "Rejected wallets",
- "覆盖只修改账户配置，官方目录与历史账单保持原价格版本。": "Overrides only change account settings. The official catalog and historical bills keep the original price version.",
+ "仅修改本地配置，不影响官方目录与历史记录。": "Updates local config only; official catalog and history stay unchanged.",
  "计算可用 Tokens →": "Calculate usable tokens →",
  "计算可运行请求数 →": "Calculate runnable requests →",
  "计算摘要": "Calculation summary",
@@ -1377,7 +1377,7 @@ EN = {
  "账本": "Ledger",
  "账本已刷新": "Ledger refreshed",
  "账本流水": "Ledger entries",
- "账本流水、预留与用量记录，均来自本地模拟（钱包操作与路由模拟页产生）。不是 Provider 官方账单。": "Ledger entries, reservations and usage records all come from the local simulation (wallet actions and routing simulation). Not an official provider bill.",
+ "账本流水、预留与用量记录来自本地模拟。": "Ledger entries, reservations, and usage records come from local simulation.",
  "货币": "Currency",
  "质量优先（需用户提供评分）": "Quality first (requires user-provided scores)",
  "质量分": "Quality score",
@@ -1395,7 +1395,7 @@ EN = {
  "近 30 天": "Last 30 days",
  "近 7 天": "Last 7 days",
  "还没有钱包": "No wallets yet",
- "这里的路由与账务只在本机数据库中模拟，未接入真实 ContextGate，不会调用任何外部模型或 Provider。模拟记录标记为 SIMULATED。": "Routing and accounting are simulated only in the local database. Not connected to a real ContextGate. No external model or provider is called. Records are marked SIMULATED.",
+ "路由与账务仅在本机模拟，记录标记为 SIMULATED。": "Routing and accounting are simulated locally; records are marked SIMULATED.",
  "连接型钱包（未接入）": "Connected wallet (not connected)",
  "退款": "Refund",
  "退款金额": "Refund amount",
@@ -1411,7 +1411,7 @@ EN = {
  "选择策略后运行。将列出每个启用模型的预算检查结果与被拒绝原因，不会预留额度。": "Choose a strategy and run it. Lists each enabled model's budget check and rejection reason. No credit is reserved.",
  "选择至少两个模型。结果包含 Tokens、有效价格、Cache Savings 与 Context。": "Select at least two models. Results include tokens, effective price, cache savings and context.",
  "透支": "Overdrawn",
- "配置已导出（含本地账本，请妥善保管）": "Config exported (includes local ledger; keep it safe)",
+ "配置已导出": "Config exported",
  "释放": "Release",
  "释放金额": "Released amount",
  "重新导入随包附带的已验证目录，保留钱包与账本。": "Re-import the verified catalog bundled with the app. Wallets and ledgers are kept.",
@@ -1555,7 +1555,7 @@ EN.update({
  "仅来自本地用量账本": "From the local usage ledger only",
  "目录状态": "Catalog status",
  "API 服务商数": "API providers",
- "目录、预算与账务统一管理。当前环境不会发送真实模型请求。": "Manage the catalog, budget and accounting together. This environment sends no real model requests.",
+ "目录、预算与账务统一管理。": "Manage catalog, budgets, and ledgers in one place.",
  "更多": "More",
  "更多筛选与排序": "More filters and sorting"
 })
@@ -1608,7 +1608,7 @@ EN.update({
 
 EN.update({
  "技术详情与完整字段": "Technical details and full fields",
- "按统一价格规则计算。结果为估算，不代表实际账单。": "Calculated with shared pricing rules. Estimates are not actual bills.",
+ "按统一价格规则估算。": "Estimated with shared pricing rules.",
  "正在计算预估成本…": "Calculating estimated cost…",
  "对比结果 · 估算": "Comparison · Estimate"
 })

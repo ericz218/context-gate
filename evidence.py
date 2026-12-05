@@ -361,7 +361,8 @@ def ledger_rows(ids, state_dir=STATE):
         return {}
     try:
         cols = {r[1] for r in connection.execute('PRAGMA table_info(turns)')}
-        wanted = ['id', 'at', 'platform', 'model', 'sent', 'actual_input', 'actual_output', 'cached', 'cache_creation', 'duration_ms']
+        wanted = ['id', 'at', 'platform', 'model', 'sent', 'actual_input', 'actual_output', 'cached', 'cache_creation', 'duration_ms',
+                  'kiro_credits']
         select = ','.join(name if name in cols else 'NULL' for name in wanted)
         rows = {}
         ids = list(ids)
@@ -404,6 +405,9 @@ def ledger_summary(ids, state_dir=STATE):
             'cache_creation_tokens': sum(r['cache_creation'] or 0 for r in measured),
             'request_ms_sum': round(sum(r['duration_ms'] or 0 for r in measured), 2) if any(r['duration_ms'] is not None for r in measured) else None,
             'cost_usd': round(cost, 6) if priced else None, 'priced_rows': priced, 'unpriced_rows': unpriced,
+            # Kiro 只返回 credits、不给 token：单独汇总，不折成美元。
+            'kiro_credits': round(sum(rows[i]['kiro_credits'] or 0 for i in unique if i in rows), 6)
+                            if any(i in rows and rows[i]['kiro_credits'] for i in unique) else None,
             'models': sorted({r['model'] for r in measured if r['model']}),
             'platforms': sorted({r['platform'] for r in measured if r['platform']}),
             'resolved_at': round(time.time(), 3)}
@@ -654,7 +658,8 @@ def build(spec, state_dir=STATE):
         'root': root, 'git': git,
         'model': {'platform': platform, 'provider': provider, 'provider_source': provider_source,
                   'model': model, 'model_source': model_source,
-                  'reasoning': clean(spec.get('reasoning'), 40), 'reasoning_source': 'reported' if spec.get('reasoning') else None},
+                  'reasoning': clean(spec.get('reasoning'), 40),
+                  'reasoning_source': (spec.get('reasoning_source') or 'reported') if spec.get('reasoning') else None},
         'tokens': tokens,
         'tokens_reported': reported if tokens['source'] == 'ledger' and any(v is not None for v in reported.values()) else None,
         'ledger': ledger, 'transcripts': transcripts,
@@ -853,6 +858,370 @@ def http_get(path, state_dir=STATE):
     return None
 
 
+# ---------------------------------------------------------------- git commit provenance
+# 为每个 git 提交（或非 git 目录）找出做这件事的 AI 会话，记一条证据；模型/档位
+# 来自原生转录或 ZCode 库，tokens/成本一律经账本引用（不另算）。会话来源：本机
+# Claude/Codex 转录与 ZCode 库，以及可选同步导入目录的副本。
+# 匹配：在仓库里活动的会话中，提交时刻执行 git commit 的（git-commit）> 改过本次提交
+# 文件的 > cwd 在库内（cwd）> 工具调用触及库路径（tool-path）；都没有时退到历史库：
+# 提到提交哈希（hash）→ 提到仓库路径（path-mention，推测）。
+
+COMMIT_PRE, COMMIT_POST = 6 * 3600, 180
+COMMIT_SKIP = ('auto-sync',)  # git 自动同步器的提交，不是 AI 做的
+COMMIT_ORIGINS = ('git_hook', 'git_backfill', 'folder')
+PERSONAL_DB = Path(os.environ.get('CONTEXT_GATE_PERSONAL_DB', str(STATE / 'personal_ai.sqlite'))).expanduser()
+SKIP_TEMP_REPOS = True  # 测试等在临时目录里建的仓库不记（否则全局钩子会把它们写进真实证据链）
+IMPORTS = Path(os.environ.get('CONTEXT_GATE_IMPORTS_DIR', str(STATE / 'imports'))).expanduser()
+
+
+def _iso(value):
+    import datetime
+    try:
+        return datetime.datetime.fromisoformat(value.replace('Z', '+00:00')).timestamp()
+    except (AttributeError, TypeError, ValueError):
+        return None
+
+
+def _jsonl(path):
+    try:
+        handle = open(path, errors='replace')
+    except OSError:
+        return
+    with handle:
+        for line in handle:
+            try:
+                row = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(row, dict):
+                yield row
+
+
+def _scan_claude(path):
+    s = {'platform': 'claude', 'id': path.stem, 'paths': [str(path)], 'entry': None, 'ver': None, 'ev': []}
+    s['paths'] += [str(p) for p in sorted((path.parent / path.stem / 'subagents').glob('*.jsonl'))]
+    for d in _jsonl(path):
+        at = _iso(d.get('timestamp'))
+        if at is None:
+            continue
+        s['entry'] = d.get('entrypoint') or s['entry']
+        s['ver'] = d.get('version') or s['ver']
+        message = d.get('message') if isinstance(d.get('message'), dict) else {}
+        model = message.get('model') if message.get('model') not in (None, '<synthetic>') else None
+        # 档位只认 assistant 行顶层 effort；工具参数里的 effort 不算。
+        effort = d.get('effort') if isinstance(d.get('effort'), str) else None
+        tools = [json.dumps(b.get('input'), ensure_ascii=False)[:4000] for b in message.get('content') or ()
+                 if isinstance(b, dict) and b.get('type') == 'tool_use']
+        s['ev'].append((at, d.get('cwd'), model, effort, None, '\n'.join(tools)))
+    return s
+
+
+def _scan_codex(path):
+    s = {'platform': 'codex', 'id': path.stem, 'paths': [str(path)], 'entry': None, 'ver': None, 'ev': []}
+    cwd = model = effort = None
+    for d in _jsonl(path):
+        at, payload = _iso(d.get('timestamp')), d.get('payload')
+        if at is None or not isinstance(payload, dict):
+            continue
+        if d.get('type') == 'session_meta':
+            cwd = payload.get('cwd') or cwd
+            s.update(entry=payload.get('originator'), ver=payload.get('cli_version'), id=payload.get('id') or s['id'])
+        elif d.get('type') == 'turn_context':
+            cwd, model, effort = payload.get('cwd') or cwd, payload.get('model') or model, payload.get('effort') or effort
+        tools = str(payload.get('arguments') or payload.get('input') or '')[:4000] \
+            if payload.get('type') in ('function_call', 'custom_tool_call', 'local_shell_call') else ''
+        s['ev'].append((at, cwd, model, effort, None, tools))
+    return s
+
+
+def _scan_zcode(min_at):
+    import usage_import
+    sessions = {}
+    for db in [usage_import.ZCODE_DB] + sorted(IMPORTS.glob('*/zcode/*.sqlite')):
+        if not db.is_file():
+            continue
+        try:
+            connection = sqlite3.connect('file:' + urllib.parse.quote(str(db)) + '?mode=ro', uri=True, timeout=2)
+            rows = connection.execute(
+                "SELECT s.id, s.directory, s.version, m.id, COALESCE(m.completed_at, m.started_at), m.model_id, m.variant"
+                " FROM model_usage m JOIN session s ON s.id = m.session_id"
+                " WHERE m.status='completed' AND COALESCE(m.completed_at, m.started_at) >= ?", (min_at * 1000,)).fetchall()
+            connection.close()
+        except sqlite3.Error:
+            continue
+        found = {}
+        for sid, directory, ver, row_id, at_ms, model, variant in rows:
+            s = found.setdefault(sid, {'platform': 'zcode', 'id': sid, 'paths': [], 'entry': 'cli', 'ver': ver, 'ev': []})
+            # 与 usage_import 相同的账本行 id
+            ledger_id = 'imp-zcode-' + hashlib.sha1(('zdb|' + row_id).encode()).hexdigest()[:24]
+            s['ev'].append((at_ms / 1000.0, directory, model, variant, ledger_id, ''))
+        for sid, s in found.items():  # 同一会话在两台机器的库里：取记录多的那份
+            if sid not in sessions or len(s['ev']) > len(sessions[sid]['ev']):
+                sessions[sid] = s
+    return list(sessions.values())
+
+
+def ai_sessions(min_at):
+    """会话活动视图（本机 + 双机副本，按文件名去重取最大的一份）。"""
+    import usage_import
+    pick = {}
+    for platform, bases, pattern in (
+            ('claude', [usage_import.CLAUDE_PROJECTS] + sorted(IMPORTS.glob('*/claude-projects')), '*/*.jsonl'),
+            ('codex', [usage_import.CODEX_SESSIONS] + sorted(IMPORTS.glob('*/codex-sessions')), '**/*.jsonl')):
+        for base in bases:
+            for path in Path(base).glob(pattern):
+                try:
+                    st = path.stat()
+                except OSError:
+                    continue
+                key = (platform, path.name)
+                if st.st_mtime >= min_at and (key not in pick or st.st_size > pick[key][1]):
+                    pick[key] = (path, st.st_size)
+    out = [(_scan_claude if key[0] == 'claude' else _scan_codex)(path) for key, (path, _) in pick.items()]
+    out += _scan_zcode(min_at)
+    for s in out:
+        s['ev'].sort(key=lambda e: e[0])
+    return [s for s in out if s['ev']]
+
+
+def _under(cwd, roots):
+    return roots is None or (bool(cwd) and any(cwd == r or cwd.startswith(r + '/') for r in roots))
+
+
+HOME_DIR = str(Path.home())
+GIT_COMMIT_CALL = re.compile(r'\bgit(?:\s+-[cC]\s+\S+)*\s+commit\b')
+
+
+def _forms(roots):
+    """仓库路径的绝对写法和 ~/ 写法。"""
+    return [f for r in roots for f in {r, '~' + r[len(HOME_DIR):] if r.startswith(HOME_DIR + '/') else r}]
+
+
+def _touches(tools, roots):
+    """工具调用文本里出现仓库路径（其后是路径分隔、引号、空白或结尾，避免 repo 误配 repo2）。"""
+    return bool(tools) and any(re.search(re.escape(r) + r'(?=[/"\'\s\\]|$)', tools) for r in _forms(roots))
+
+
+def _session_view(s, roots, t0, t1, by_tools=False):
+    hit = [e for e in s['ev'] if t0 <= e[0] <= t1 and (_touches(e[5], roots) if by_tools else _under(e[1], roots))]
+    if not hit:
+        return None
+    upto = [e for e in s['ev'] if e[0] <= t1]
+    models, efforts = [e[2] for e in upto if e[2]], [e[3] for e in upto if e[3]]
+    return {'session': s, 'last': hit[-1][0], 'start': s['ev'][0][0], 'end': upto[-1][0],
+            'model': models[-1] if models else None, 'effort': efforts[-1] if efforts else None}
+
+
+def _mentions(roots, at, sha):
+    """历史库里提到该提交哈希（一天内）或仓库路径（提交窗口内）的会话 id。"""
+    if not PERSONAL_DB.is_file():
+        return set()
+    try:
+        connection = sqlite3.connect('file:' + urllib.parse.quote(str(PERSONAL_DB)) + '?mode=ro', uri=True, timeout=5)
+        query = ('SELECT s.native_session_id FROM messages m JOIN sessions s USING(session_key)'
+                 ' WHERE m.created_at BETWEEN ? AND ? AND m.content LIKE ?')
+        if sha:
+            ids = {r[0] for r in connection.execute(query, (at - 60, at + 86400, '%' + sha[:8] + '%'))}
+        else:
+            ids = set()
+            for root in roots:
+                ids |= {r[0] for r in connection.execute(query, (at - COMMIT_PRE, at + COMMIT_POST, '%' + root + '%'))}
+        connection.close()
+        return ids
+    except sqlite3.Error:
+        return set()
+
+
+def match_session(roots, at, sha=None, sessions=None, files=()):
+    """在仓库里活动的会话（cwd 在库内，或工具调用触及库路径）中，依次优先：提交时刻执行了
+    git commit 的 → 改过本次提交文件的 → cwd 在库内的 → 最近活动的。都没有再退到历史库：
+    提到提交哈希（hash）→ 提到仓库路径（path-mention，推测）。"""
+    sessions = ai_sessions(at - COMMIT_PRE) if sessions is None else sessions
+    t0, t1 = at - COMMIT_PRE, at + COMMIT_POST
+    targets = _forms([str(Path(f)) for f in files]) if files else []
+    ranked = []
+    for s in sessions:
+        by_cwd = _session_view(s, roots, t0, t1)
+        view = by_cwd or _session_view(s, roots, t0, t1, by_tools=True)
+        if view is None:
+            continue
+        near = [e for e in s['ev'] if t0 <= e[0] <= t1 and e[5]]
+        committed = any(at - 600 <= e[0] <= t1 and GIT_COMMIT_CALL.search(e[5])
+                        and (_under(e[1], roots) or _touches(e[5], roots)) for e in near)
+        touched = sum(any(f in e[5] for f in targets) for e in near)
+        how = 'git-commit' if committed else ('cwd' if by_cwd else 'tool-path')
+        ranked.append(((committed, touched > 0, by_cwd is not None, view['last']), dict(view, match=how)))
+    top = max(ranked, key=lambda x: x[0]) if ranked else None
+    if top and any(top[0][:3]):  # 执行了提交 / 改过这些文件 / cwd 在库内
+        return top[1]
+    best = lambda views, how: dict(max(views, key=lambda v: v['last']), match=how) if views else None
+    found = None
+    if sha:
+        ids = _mentions(roots, at, sha)
+        found = best([v for s in sessions if s['id'] in ids and (v := _session_view(s, None, t0, t1))], 'hash')
+    if not found and top:
+        found = top[1]  # 只在工具调用里碰到过库路径
+    if not found:
+        ids = _mentions(roots, at, None)
+        found = best([v for s in sessions if s['id'] in ids and (v := _session_view(s, None, t0, t1))], 'path-mention(推测)')
+    return found
+
+
+def commit_files(top, sha=None):
+    """本次提交改动的文件（sha 为空时取暂存区，给 prepare-commit-msg 用）。"""
+    out = _git(top, 'show', '--name-only', '--format=', sha) if sha else _git(top, 'diff', '--cached', '--name-only')
+    return [str(Path(top) / f) for f in (out or '').splitlines() if f]
+
+
+def _git(root, *args):
+    result = subprocess.run(['git', '-C', str(root), *args], capture_output=True, text=True, errors='replace',
+                            timeout=30, stdin=subprocess.DEVNULL)
+    return result.stdout.strip() if result.returncode == 0 else None
+
+
+def repo_roots(root):
+    roots = {str(Path(root).resolve())}
+    for line in (_git(root, 'worktree', 'list', '--porcelain') or '').splitlines():
+        if line.startswith('worktree '):
+            roots.add(str(Path(line[9:]).resolve()))
+    return sorted(roots)
+
+
+def _harness(s):
+    return s['platform'] + (' (%s)' % s['entry'] if s.get('entry') else '') + (' v%s' % s['ver'] if s.get('ver') else '')
+
+
+def provenance_spec(root, view, since, until, origin, git=None):
+    """一个提交（或目录会话）的证据 spec；view 为 None 表示没匹配到会话。"""
+    spec = {'kind': 'external', 'origin': origin, 'root': root, 'git': git, 'collect_git': git is None}
+    if view is None:
+        spec['note'] = 'match=none（无匹配会话：手动提交或未收录的工具）'
+        return spec
+    s = view['session']
+    spec.update(session_id=s['id'], agent=_harness(s), platform=s['platform'],
+                model=view['model'], model_source='transcript', reasoning=view['effort'], reasoning_source='transcript',
+                started_at=since, ended_at=until, duration_source='session_window', note='match=' + view['match'])
+    if s['paths']:
+        spec.update(transcripts=s['paths'], since=since, until=until)
+    else:
+        spec['ledger_ids'] = [e[4] for e in s['ev'] if e[4] and since <= e[0] <= until]
+    return spec
+
+
+def provenance_trailers(rec, view, until):
+    """提交信息末尾的摘要；完整内容在证据里。"""
+    if view is None:
+        return []
+    m, tk, cost, ledger = rec['model'], rec['tokens'], rec['cost_usd'], rec.get('ledger') or {}
+    stamp = lambda t: time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(t))
+    spent = rec['duration_ms']['value']
+    # 账本 input_tokens 是含缓存读写的总输入
+    tokens = 'unknown' if tk['source'] is None else 'input_total={} (cache_read={} cache_write={}) output={} source={}'.format(
+        tk['input_tokens'], tk['cached_input_tokens'], tk['cache_creation_tokens'], tk['output_tokens'], tk['source'])
+    if ledger.get('kiro_credits'):
+        tokens += ' kiro_credits={}'.format(ledger['kiro_credits'])
+    lines = ['AI-Harness: ' + (rec['agent'] or 'unknown'), 'AI-Model: ' + (m['model'] or 'unknown'),
+             'AI-Effort: ' + (m['reasoning'] or 'unknown')]
+    if spent is not None:
+        lines.append('AI-Time: {}..{} ({}m)'.format(stamp(until - spent / 1000), stamp(until), int(spent / 60000)))
+    lines += ['AI-Tokens: ' + tokens,
+              'AI-Cost: ' + ('${:.4f} ({})'.format(cost['value'], cost['source']) if cost['value'] is not None else 'unknown'),
+              'AI-Session: ' + (rec['session_id'] or 'unknown'), 'AI-Match: ' + view['match']]
+    return lines
+
+
+def _recorded(state_dir, origins=COMMIT_ORIGINS, rematch=False):
+    """已记录的提交/目录会话；rematch 时以每个提交最新一条为准，match=none 的视为未记。"""
+    done, latest = set(), {}
+    try:
+        rows = read_records(state_dir)
+    except EvidenceError:
+        rows = []
+    for row in rows:
+        if row.get('origin') in origins:
+            commit = (row.get('git') or {}).get('commit')
+            if row.get('origin') == 'folder':
+                done.add(('folder', row.get('root'), row.get('session_id')))
+            else:
+                latest[commit] = row
+    for commit, row in latest.items():
+        if not (rematch and (row.get('note') or '').startswith('match=none')):
+            done.add(('commit', commit))
+    return done
+
+
+def _is_temp(path):
+    import tempfile
+    temps = {str(Path(p).resolve()) for p in (tempfile.gettempdir(), '/tmp', '/private/tmp', '/private/var/folders')}
+    return any(path == t or path.startswith(t + '/') for t in temps)
+
+
+def _since(view, prev_at):
+    return max(view['start'], prev_at) if prev_at else view['start']
+
+
+def provenance_commit(root, state_dir=STATE, mode='record', backfill=None, sha=None, rematch=False, amend=False):
+    """mode=trailer：提交前返回 trailer（不写证据）；record：为 HEAD 记证据；backfill：补历史提交。"""
+    top = _git(root, 'rev-parse', '--show-toplevel')
+    if not top:
+        raise ValueError('不是 git 仓库：' + str(root))
+    top = str(Path(top).resolve())
+    if SKIP_TEMP_REPOS and _is_temp(top):
+        return []
+    roots = repo_roots(top)
+    if mode == 'trailer':
+        now = time.time()
+        view = match_session(roots, now, files=commit_files(top))
+        if view is None:
+            return []
+        prev = _git(top, 'log', '-1', '--format=%ct', 'HEAD~1' if amend else 'HEAD')  # amend：从被替换提交的父提交算起
+        rec = build(provenance_spec(top, view, _since(view, float(prev) if prev else None), now, 'git_hook', git={}), state_dir)
+        return provenance_trailers(rec, view, now)
+    rows = (_git(top, 'log', '--since=' + backfill, '--format=%H %ct %P|%s') if mode == 'backfill'
+            else _git(top, 'log', '-1', '--format=%H %ct %P|%s', *([sha] if sha else []))) or ''
+    commits = []
+    for line in rows.splitlines():
+        head, _, subject = line.partition('|')
+        sha, at, *parents = head.split()
+        if not subject.startswith(COMMIT_SKIP):
+            commits.append((sha, float(at), parents))
+    done = _recorded(state_dir, rematch=rematch)
+    todo = [c for c in commits if ('commit', c[0]) not in done]
+    if not todo:
+        return []
+    sessions = ai_sessions(min(c[1] for c in todo) - COMMIT_PRE)
+    out = []
+    for sha, at, parents in reversed(todo):
+        prev = _git(top, 'log', '-1', '--format=%ct', parents[0]) if parents else None
+        view = match_session(roots, at, sha, sessions, commit_files(top, sha))
+        git = git_info(top) if mode == 'record' else None
+        if not git or git.get('commit') != sha:  # 后台晚跑时 HEAD 可能已前进：只记该提交本身
+            git = {'commit': sha, 'branch': None, 'dirty': None, 'changed_tracked': None, 'untracked': None,
+                   'source': 'git_log', 'error': None}
+        since = _since(view, float(prev) if prev else None) if view else None
+        if rematch and view is None:
+            continue  # 仍然没匹配上：不重复追加
+        spec = provenance_spec(top, view, since, at, 'git_hook' if mode == 'record' else 'git_backfill', git=git)
+        out.append(append(build(spec, state_dir), state_dir))
+    return out
+
+
+def provenance_folder(root, days=30, state_dir=STATE):
+    """非 git 目录：为近 N 天触及该目录的每个会话记一条证据（已有的跳过）。"""
+    root = str(Path(root).expanduser().resolve())
+    now = time.time()
+    done = _recorded(state_dir)
+    out = []
+    for s in ai_sessions(now - days * 86400):
+        view = _session_view(s, [root], now - days * 86400, now)
+        if view is None or ('folder', root, s['id']) in done:
+            continue
+        view['match'] = 'cwd'
+        spec = provenance_spec(root, view, view['start'], view['end'], 'folder', git=git_info(root))
+        out.append(append(build(spec, state_dir), state_dir))
+    return out
+
+
 # ---------------------------------------------------------------- CLI
 
 def _epoch(value):
@@ -930,6 +1299,16 @@ def main(argv=None):
     shw = sub.add_parser('show', help='查看一条完整证据')
     shw.add_argument('ref', help='证据 id 或 seq')
     shw.add_argument('--resolve', action='store_true', help='按账本当前状态重新汇总引用（不改文件）')
+    com = sub.add_parser('commit', help='为 git 提交匹配 AI 会话并记证据（模型/档位/时间/账本 tokens/harness）')
+    com.add_argument('--root', default=os.getcwd())
+    com.add_argument('--sha', help='要记录的提交（默认 HEAD）')
+    com.add_argument('--amend', action='store_true', help='配合 --trailer：本次是 amend')
+    com.add_argument('--trailer', action='store_true', help='只打印提交 trailer，不写证据（prepare-commit-msg 用）')
+    com.add_argument('--backfill', metavar='SINCE', help='为 git log --since=SINCE 的提交补证据，已有的跳过')
+    com.add_argument('--rematch', action='store_true', help='配合 --backfill：之前 match=none 的提交重新匹配，匹配上才追加')
+    fol = sub.add_parser('folder', help='非 git 目录：为近 N 天触及该目录的会话记证据，已有的跳过')
+    fol.add_argument('root')
+    fol.add_argument('--days', type=float, default=30)
     a = parser.parse_args(argv)
     state = Path(a.state_dir).expanduser()
     try:
@@ -962,6 +1341,19 @@ def main(argv=None):
             if a.resolve:
                 row = dict(row, ledger_now=ledger_summary((row.get('ledger') or {}).get('ids'), state))
             print(json.dumps(row, ensure_ascii=False, indent=2))
+            return 0
+        if a.command == 'commit':
+            if a.trailer:
+                lines = provenance_commit(a.root, state, 'trailer', amend=a.amend)
+                if lines:
+                    print('\n'.join(lines))
+                return 0
+            rows = provenance_commit(a.root, state, 'backfill' if a.backfill else 'record', a.backfill, a.sha, a.rematch)
+            print(json.dumps({'recorded': [brief(r) for r in rows]}, ensure_ascii=False, indent=2))
+            return 0
+        if a.command == 'folder':
+            rows = provenance_folder(a.root, a.days, state)
+            print(json.dumps({'recorded': [brief(r) for r in rows]}, ensure_ascii=False, indent=2))
             return 0
         spec = {}
         if a.from_task:

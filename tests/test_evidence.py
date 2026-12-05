@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 import urllib.error
 import urllib.request
@@ -325,6 +326,129 @@ class EvidenceTests(unittest.TestCase):
         status, listing = call('/v1/evidence?task_id=h1&limit=5')
         self.assertEqual((status, len(listing['records']), listing['records'][0]['task_id']), (200, 1, 'h1'))
         self.assertEqual(call('/v1/evidence/verify', origin='https://evil.example')[0], 403)
+
+
+
+class CommitProvenanceTests(unittest.TestCase):
+    """git 提交 → AI 会话匹配；所有来源都指向临时目录，不读真实转录/库。"""
+
+    def setUp(self):
+        import usage_import
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.base = Path(self.temp.name).resolve()
+        self.state = self.base / 'state'
+        self.repo = self.base / 'repo'
+        self.repo.mkdir()
+        git(self.repo, 'init', '-q')
+        git(self.repo, 'config', 'core.hooksPath', '/dev/null')
+        projects = self.base / 'claude-projects'
+        (projects / 'p').mkdir(parents=True)
+        self.transcript = projects / 'p' / 'sess-abc12345.jsonl'
+        for target, name, value in ((usage_import, 'CLAUDE_PROJECTS', projects),
+                                    (usage_import, 'CODEX_SESSIONS', self.base / 'codex'),
+                                    (usage_import, 'ZCODE_DB', self.base / 'zcode.sqlite'),
+                                    (evidence, 'IMPORTS', self.base / 'imports'),
+                                    (evidence, 'PERSONAL_DB', self.base / 'personal.sqlite'),
+                                    (evidence, 'SKIP_TEMP_REPOS', False)):
+            old = getattr(target, name)
+            setattr(target, name, value)
+            self.addCleanup(setattr, target, name, old)
+
+    def stamp(self, offset):
+        return time.strftime('%Y-%m-%dT%H:%M:%S.000Z', time.gmtime(time.time() + offset))
+
+    def write_session(self, cwd):
+        lines = [
+            {'type': 'user', 'timestamp': self.stamp(-600), 'cwd': cwd, 'entrypoint': 'cli', 'version': '9.9.9'},
+            # 工具参数里的 effort 不能当档位
+            {'type': 'assistant', 'timestamp': self.stamp(-300), 'cwd': cwd, 'effort': 'high',
+             'message': {'id': 'm1', 'model': 'claude-opus-5-5', 'content': [{'type': 'tool_use', 'input': {'effort': 'low'}}]}},
+        ]
+        self.transcript.write_text(''.join(json.dumps(x) + '\n' for x in lines))
+
+    def commit(self, message):
+        (self.repo / 'f').write_text(message)
+        git(self.repo, 'add', 'f')
+        git(self.repo, 'commit', '-qm', message)
+
+    def test_commit_records_session_model_effort_and_is_idempotent(self):
+        self.write_session(str(self.repo))
+        self.commit('feat: x')
+        rows = evidence.provenance_commit(self.repo, self.state)
+        self.assertEqual(len(rows), 1)
+        row = rows[0]
+        self.assertEqual(row['origin'], 'git_hook')
+        self.assertEqual(row['session_id'], 'sess-abc12345')
+        self.assertEqual(row['agent'], 'claude (cli) v9.9.9')
+        self.assertEqual((row['model']['model'], row['model']['model_source']), ('claude-opus-5-5', 'transcript'))
+        self.assertEqual((row['model']['reasoning'], row['model']['reasoning_source']), ('high', 'transcript'))
+        self.assertEqual(row['git']['commit'], subprocess.run(['git', '-C', str(self.repo), 'rev-parse', 'HEAD'],
+                                                             capture_output=True, text=True).stdout.strip())
+        self.assertEqual(row['note'], 'match=cwd')
+        self.assertEqual(evidence.provenance_commit(self.repo, self.state), [])
+        self.assertTrue(evidence.verify(self.state)['ok'])
+
+    def test_session_outside_repo_matches_by_tool_paths(self):
+        elsewhere = self.base / 'scratch'
+        elsewhere.mkdir()
+        lines = [{'type': 'assistant', 'timestamp': self.stamp(-120), 'cwd': str(elsewhere), 'effort': 'low',
+                  'message': {'id': 'm1', 'model': 'claude-opus-5-5', 'content': [
+                      {'type': 'tool_use', 'name': 'Edit', 'input': {'file_path': str(self.repo / 'f')}}]}}]
+        self.transcript.write_text(''.join(json.dumps(x) + '\n' for x in lines))
+        self.commit('fix: y')
+        row = evidence.provenance_commit(self.repo, self.state)[0]
+        self.assertEqual((row['session_id'], row['note']), ('sess-abc12345', 'match=tool-path'))
+
+    def test_session_running_git_commit_beats_other_session_with_cwd_in_repo(self):
+        self.write_session(str(self.repo))  # 另一个会话，cwd 在库内但没提交
+        other = self.transcript.parent / 'sess-committer.jsonl'
+        other.write_text(json.dumps({'type': 'assistant', 'timestamp': self.stamp(-5), 'cwd': str(self.base), 'effort': 'max',
+                                     'message': {'id': 'm9', 'model': 'claude-sonnet-5-5', 'content': [
+                                         {'type': 'tool_use', 'name': 'Bash',
+                                          'input': {'command': 'git -C ' + str(self.repo) + ' commit -qm z'}}]}}) + '\n')
+        self.commit('z')
+        row = evidence.provenance_commit(self.repo, self.state)[0]
+        self.assertEqual((row['session_id'], row['note'], row['model']['reasoning']), ('sess-committer', 'match=git-commit', 'max'))
+
+    def test_rematch_appends_only_for_previously_unmatched_commits(self):
+        self.commit('manual change')
+        self.assertTrue(evidence.provenance_commit(self.repo, self.state)[0]['note'].startswith('match=none'))
+        self.write_session(str(self.repo))
+        rows = evidence.provenance_commit(self.repo, self.state, 'backfill', '1.day', rematch=True)
+        self.assertEqual([r['note'] for r in rows], ['match=cwd'])
+        self.assertEqual(evidence.provenance_commit(self.repo, self.state, 'backfill', '1.day', rematch=True), [])
+
+    def test_auto_sync_commits_are_skipped_and_unmatched_commits_say_so(self):
+        self.commit('auto-sync 2026-11-29 mac-mini')
+        self.assertEqual(evidence.provenance_commit(self.repo, self.state), [])
+        self.commit('manual change')
+        row = evidence.provenance_commit(self.repo, self.state)[0]
+        self.assertIsNone(row['model']['model'])
+        self.assertTrue(row['note'].startswith('match=none'))
+
+    def test_repos_in_temp_dirs_are_skipped_by_default(self):
+        evidence.SKIP_TEMP_REPOS = True
+        self.write_session(str(self.repo))
+        self.commit('x')
+        self.assertEqual(evidence.provenance_commit(self.repo, self.state), [])
+        self.assertEqual(evidence.provenance_commit(self.repo, self.state, 'trailer'), [])
+
+    def test_trailer_mode_writes_nothing(self):
+        self.write_session(str(self.repo))
+        self.commit('base')
+        lines = evidence.provenance_commit(self.repo, self.state, 'trailer')
+        self.assertIn('AI-Model: claude-opus-5-5', lines)
+        self.assertIn('AI-Effort: high', lines)
+        self.assertIn('AI-Match: cwd', lines)
+        self.assertFalse((self.state / 'evidence' / 'evidence.jsonl').exists())
+
+    def test_folder_records_each_session_once(self):
+        folder = self.base / 'plain'
+        folder.mkdir()
+        self.write_session(str(folder))
+        self.assertEqual(len(evidence.provenance_folder(folder, 1, self.state)), 1)
+        self.assertEqual(evidence.provenance_folder(folder, 1, self.state), [])
 
 
 if __name__ == '__main__':

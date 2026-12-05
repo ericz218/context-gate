@@ -1,0 +1,13 @@
+# Cloudflare Pages security & caching headers (100% static demo, zero backend)
+/*
+  X-Content-Type-Options: nosniff
+  X-Frame-Options: SAMEORIGIN
+  Referrer-Policy: no-referrer
+  Permissions-Policy: camera=(), microphone=(), geolocation=()
+  Content-Security-Policy: default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'none'; frame-src 'self' blob: data:; object-src 'none'; base-uri 'self'
+
+/index.html
+  Cache-Control: public, max-age=0, must-revalidate
+
+/demo-mock.js
+  Cache-Control: public, max-age=300, must-revalidate
